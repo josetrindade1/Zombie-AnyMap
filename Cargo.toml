@@ -1,0 +1,27 @@
+[package]
+name = "zombie_anymap"
+version = "0.8.0"
+edition = "2021"
+description = "Zombie-survival mod for Brick Rigs: waves, custom AI, obstacle avoidance, melee combat and vehicle breaking, on standard and custom maps."
+license = "MIT"
+repository = "https://github.com/josetrindade1/Zombie-AnyMap"
+readme = "README.md"
+keywords = ["brick-rigs", "mod", "zombies", "unreal-engine", "ai"]
+categories = ["game-development"]
+publish = false
+
+[lib]
+name = "zombie_anymap"
+crate-type = ["cdylib"]
+
+[dependencies]
+# BrickRust / BrickWorks (https://github.com/KoT3isGood/brickrust), pinned to a known-good commit.
+brickrust = { git = "https://github.com/KoT3isGood/brickrust", rev = "994add65880e2057c141968c6700942f8f9020f1", features = ["br_1_11"] }
+brickworks = { git = "https://github.com/KoT3isGood/brickrust", rev = "994add65880e2057c141968c6700942f8f9020f1" }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
