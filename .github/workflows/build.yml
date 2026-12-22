@@ -31,7 +31,6 @@ jobs:
         with:
           workspaces: |
             .
-            build/brickrust
 
       - name: Build loader, proxy and mod
         run: bash scripts/build.sh
