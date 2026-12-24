@@ -96,6 +96,7 @@ pub struct Config {
     pub horde_push_max_speed: f32,
     pub vehicle_knockback: bool,
     pub knockback_min_speed: f32,
+    pub observer_timeout: f32,
 }
 
 impl Default for Config {
@@ -189,6 +190,7 @@ impl Default for Config {
             horde_push_max_speed: 350.0,
             vehicle_knockback: true,
             knockback_min_speed: 300.0,
+            observer_timeout: 10.0,
         }
     }
 }
@@ -210,109 +212,13 @@ impl Config {
         }
         match fs::read_to_string(CONFIG_PATH) {
             Ok(text) => {
-                macro_rules! num {
-                    ($f:expr, $v:expr) => {
-                        $f = $v.parse().unwrap_or($f)
-                    };
-                }
                 for raw in text.lines() {
                     let line = raw.trim();
                     if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
                         continue;
                     }
                     let Some((k, v)) = line.split_once('=') else { continue };
-                    let (k, v) = (k.trim(), v.trim());
-                    match k {
-                        "enabled" => c.enabled = parse_bool(v),
-                        "debug_log" => c.debug_log = parse_bool(v),
-                        "dump_classes" => c.dump_classes = parse_bool(v),
-                        "debug_dump" => c.debug_dump = parse_bool(v),
-                        "zombie_class" => c.zombie_class = v.to_string(),
-                        "start_delay" => num!(c.start_delay, v),
-                        "max_alive" => num!(c.max_alive, v),
-                        "spawn_interval" => num!(c.spawn_interval, v),
-                        "min_radius" => num!(c.min_radius, v),
-                        "max_radius" => num!(c.max_radius, v),
-                        "spawn_z_offset" => num!(c.spawn_z_offset, v),
-                        "despawn_distance" => num!(c.despawn_distance, v),
-                        "zombie_lifetime" => num!(c.zombie_lifetime, v),
-                        "wave_mode" => c.wave_mode = parse_bool(v),
-                        "wave_start" => num!(c.wave_start, v),
-                        "wave_growth" => num!(c.wave_growth, v),
-                        "wave_pause" => num!(c.wave_pause, v),
-                        "speed_multiplier" => num!(c.speed_multiplier, v),
-                        "chase_mode" => num!(c.chase_mode, v),
-                        "stop_distance" => num!(c.stop_distance, v),
-                        "chase_scale" => num!(c.chase_scale, v),
-                        "fix_controller" => c.fix_controller = parse_bool(v),
-                        "jump_when_stuck" => c.jump_when_stuck = parse_bool(v),
-                        "require_authority" => c.require_authority = parse_bool(v),
-                        "zombie_speed" => num!(c.zombie_speed, v),
-                        "kinematic_jump" => num!(c.kinematic_jump, v),
-                        "gravity" => num!(c.gravity, v),
-                        "boss_every_waves" => num!(c.boss_every_waves, v),
-                        "ai_takeover" => c.ai_takeover = parse_bool(v),
-                        "swap_controller" => c.swap_controller = parse_bool(v),
-                        "takeover_immediate" => c.takeover_immediate = parse_bool(v),
-                        "attack_function" => c.attack_function = v.to_string(),
-                        "attack_range" => num!(c.attack_range, v),
-                        "attack_interval" => num!(c.attack_interval, v),
-                        "attack_face_angle" => num!(c.attack_face_angle, v),
-                        "attack_height" => num!(c.attack_height, v),
-                        "attack_los" => c.attack_los = parse_bool(v),
-                        "own_damage" => num!(c.own_damage, v),
-                        "zombie_damage_mult" => num!(c.zombie_damage_mult, v),
-                        "jump_min_distance" => num!(c.jump_min_distance, v),
-                        "turn_speed" => num!(c.turn_speed, v),
-                        "face_range" => num!(c.face_range, v),
-                        "corpse_lifetime" => num!(c.corpse_lifetime, v),
-                        "smart_steering" => c.smart_steering = parse_bool(v),
-                        "separation_radius" => num!(c.separation_radius, v),
-                        "flank_amount" => num!(c.flank_amount, v),
-                        "target_hysteresis" => num!(c.target_hysteresis, v),
-                        "obstacle_avoid" => c.obstacle_avoid = parse_bool(v),
-                        "cliff_avoid" => c.cliff_avoid = parse_bool(v),
-                        "trace_length" => num!(c.trace_length, v),
-                        "trace_hz" => num!(c.trace_hz, v),
-                        "trace_channel" => num!(c.trace_channel, v),
-                        "ground_spawn" => c.ground_spawn = parse_bool(v),
-                        "walk_speed" => num!(c.walk_speed, v),
-                        "speed_variation" => num!(c.speed_variation, v),
-                        "revive_cmc" => c.revive_cmc = parse_bool(v),
-                        "diag_snapshots" => c.diag_snapshots = parse_bool(v),
-                        "player_log" => c.player_log = parse_bool(v),
-                        "perf_log" => c.perf_log = parse_bool(v),
-                        "face_control" => c.face_control = parse_bool(v),
-                        "vehicle_attack" => c.vehicle_attack = parse_bool(v),
-                        "vehicle_breach_after" => num!(c.vehicle_breach_after, v),
-                        "vehicle_damage_mult" => num!(c.vehicle_damage_mult, v),
-                        "vehicle_push" => c.vehicle_push = parse_bool(v),
-                        "vehicle_push_impulse" => num!(c.vehicle_push_impulse, v),
-                        "vehicle_reach" => num!(c.vehicle_reach, v),
-                        "spawn_ahead" => c.spawn_ahead = parse_bool(v),
-                        "spawn_ahead_all" => c.spawn_ahead_all = parse_bool(v),
-                        "spawn_ahead_min_speed" => num!(c.spawn_ahead_min_speed, v),
-                        "spawn_lead_time" => num!(c.spawn_lead_time, v),
-                        "spawn_side_min_deg" => num!(c.spawn_side_min_deg, v),
-                        "spawn_side_max_deg" => num!(c.spawn_side_max_deg, v),
-                        "recycle_stuck" => num!(c.recycle_stuck, v),
-                        "spawn_animation" => c.spawn_animation = parse_bool(v),
-                        "spawn_anim_time" => num!(c.spawn_anim_time, v),
-                        "variants" => c.variants = parse_bool(v),
-                        "weight_common" => num!(c.weight_common, v),
-                        "weight_runner" => num!(c.weight_runner, v),
-                        "weight_tank" => num!(c.weight_tank, v),
-                        "weight_brute" => num!(c.weight_brute, v),
-                        "weight_jumper" => num!(c.weight_jumper, v),
-                        "horde_push" => c.horde_push = parse_bool(v),
-                        "horde_push_force" => num!(c.horde_push_force, v),
-                        "horde_push_min" => num!(c.horde_push_min, v),
-                        "horde_push_max" => num!(c.horde_push_max, v),
-                        "horde_push_max_speed" => num!(c.horde_push_max_speed, v),
-                        "vehicle_knockback" => c.vehicle_knockback = parse_bool(v),
-                        "knockback_min_speed" => num!(c.knockback_min_speed, v),
-                        _ => {}
-                    }
+                    c.set(k.trim(), v.trim());
                 }
             }
             Err(_) => {
@@ -320,26 +226,227 @@ impl Config {
             }
         }
         // sanity
-        if c.max_radius < c.min_radius {
-            c.max_radius = c.min_radius + 500.0;
-        }
-        if c.max_alive == 0 {
-            c.max_alive = 1;
-        }
-        c.spawn_interval = c.spawn_interval.max(0.2);
-        c.spawn_anim_time = c.spawn_anim_time.clamp(0.5, 8.0);
-        c.horde_push_force = c.horde_push_force.max(0.0);
-        c.horde_push_max = c.horde_push_max.max(1.0);
-        if c.speed_multiplier <= 0.0 {
-            c.speed_multiplier = 1.0;
-        }
-        c.trace_hz = c.trace_hz.clamp(2.0, 30.0);
-        c.trace_length = c.trace_length.clamp(120.0, 1200.0);
-        c.speed_variation = c.speed_variation.clamp(0.0, 0.6);
-        c.target_hysteresis = c.target_hysteresis.max(1.0);
-        c.spawn_side_min_deg = c.spawn_side_min_deg.clamp(5.0, 80.0);
-        c.spawn_side_max_deg = c.spawn_side_max_deg.clamp(c.spawn_side_min_deg, 85.0);
-        c.spawn_lead_time = c.spawn_lead_time.clamp(0.0, 10.0);
+        c.sanitize();
         c
     }
+
+    pub fn set(&mut self, k: &str, v: &str) {
+        macro_rules! num {
+            ($f:expr, $v:expr) => {
+                $f = $v.parse().unwrap_or($f)
+            };
+        }
+        match k {
+            "enabled" => self.enabled = parse_bool(v),
+            "debug_log" => self.debug_log = parse_bool(v),
+            "dump_classes" => self.dump_classes = parse_bool(v),
+            "debug_dump" => self.debug_dump = parse_bool(v),
+            "zombie_class" => self.zombie_class = v.to_string(),
+            "start_delay" => num!(self.start_delay, v),
+            "max_alive" => num!(self.max_alive, v),
+            "spawn_interval" => num!(self.spawn_interval, v),
+            "min_radius" => num!(self.min_radius, v),
+            "max_radius" => num!(self.max_radius, v),
+            "spawn_z_offset" => num!(self.spawn_z_offset, v),
+            "despawn_distance" => num!(self.despawn_distance, v),
+            "zombie_lifetime" => num!(self.zombie_lifetime, v),
+            "wave_mode" => self.wave_mode = parse_bool(v),
+            "wave_start" => num!(self.wave_start, v),
+            "wave_growth" => num!(self.wave_growth, v),
+            "wave_pause" => num!(self.wave_pause, v),
+            "speed_multiplier" => num!(self.speed_multiplier, v),
+            "chase_mode" => num!(self.chase_mode, v),
+            "stop_distance" => num!(self.stop_distance, v),
+            "chase_scale" => num!(self.chase_scale, v),
+            "fix_controller" => self.fix_controller = parse_bool(v),
+            "jump_when_stuck" => self.jump_when_stuck = parse_bool(v),
+            "require_authority" => self.require_authority = parse_bool(v),
+            "zombie_speed" => num!(self.zombie_speed, v),
+            "kinematic_jump" => num!(self.kinematic_jump, v),
+            "gravity" => num!(self.gravity, v),
+            "boss_every_waves" => num!(self.boss_every_waves, v),
+            "ai_takeover" => self.ai_takeover = parse_bool(v),
+            "swap_controller" => self.swap_controller = parse_bool(v),
+            "takeover_immediate" => self.takeover_immediate = parse_bool(v),
+            "attack_function" => self.attack_function = v.to_string(),
+            "attack_range" => num!(self.attack_range, v),
+            "attack_interval" => num!(self.attack_interval, v),
+            "attack_face_angle" => num!(self.attack_face_angle, v),
+            "attack_height" => num!(self.attack_height, v),
+            "attack_los" => self.attack_los = parse_bool(v),
+            "own_damage" => num!(self.own_damage, v),
+            "zombie_damage_mult" => num!(self.zombie_damage_mult, v),
+            "jump_min_distance" => num!(self.jump_min_distance, v),
+            "turn_speed" => num!(self.turn_speed, v),
+            "face_range" => num!(self.face_range, v),
+            "corpse_lifetime" => num!(self.corpse_lifetime, v),
+            "smart_steering" => self.smart_steering = parse_bool(v),
+            "separation_radius" => num!(self.separation_radius, v),
+            "flank_amount" => num!(self.flank_amount, v),
+            "target_hysteresis" => num!(self.target_hysteresis, v),
+            "obstacle_avoid" => self.obstacle_avoid = parse_bool(v),
+            "cliff_avoid" => self.cliff_avoid = parse_bool(v),
+            "trace_length" => num!(self.trace_length, v),
+            "trace_hz" => num!(self.trace_hz, v),
+            "trace_channel" => num!(self.trace_channel, v),
+            "ground_spawn" => self.ground_spawn = parse_bool(v),
+            "walk_speed" => num!(self.walk_speed, v),
+            "speed_variation" => num!(self.speed_variation, v),
+            "revive_cmc" => self.revive_cmc = parse_bool(v),
+            "diag_snapshots" => self.diag_snapshots = parse_bool(v),
+            "player_log" => self.player_log = parse_bool(v),
+            "perf_log" => self.perf_log = parse_bool(v),
+            "face_control" => self.face_control = parse_bool(v),
+            "vehicle_attack" => self.vehicle_attack = parse_bool(v),
+            "vehicle_breach_after" => num!(self.vehicle_breach_after, v),
+            "vehicle_damage_mult" => num!(self.vehicle_damage_mult, v),
+            "vehicle_push" => self.vehicle_push = parse_bool(v),
+            "vehicle_push_impulse" => num!(self.vehicle_push_impulse, v),
+            "vehicle_reach" => num!(self.vehicle_reach, v),
+            "spawn_ahead" => self.spawn_ahead = parse_bool(v),
+            "spawn_ahead_all" => self.spawn_ahead_all = parse_bool(v),
+            "spawn_ahead_min_speed" => num!(self.spawn_ahead_min_speed, v),
+            "spawn_lead_time" => num!(self.spawn_lead_time, v),
+            "spawn_side_min_deg" => num!(self.spawn_side_min_deg, v),
+            "spawn_side_max_deg" => num!(self.spawn_side_max_deg, v),
+            "recycle_stuck" => num!(self.recycle_stuck, v),
+            "spawn_animation" => self.spawn_animation = parse_bool(v),
+            "spawn_anim_time" => num!(self.spawn_anim_time, v),
+            "variants" => self.variants = parse_bool(v),
+            "weight_common" => num!(self.weight_common, v),
+            "weight_runner" => num!(self.weight_runner, v),
+            "weight_tank" => num!(self.weight_tank, v),
+            "weight_brute" => num!(self.weight_brute, v),
+            "weight_jumper" => num!(self.weight_jumper, v),
+            "horde_push" => self.horde_push = parse_bool(v),
+            "horde_push_force" => num!(self.horde_push_force, v),
+            "horde_push_min" => num!(self.horde_push_min, v),
+            "horde_push_max" => num!(self.horde_push_max, v),
+            "horde_push_max_speed" => num!(self.horde_push_max_speed, v),
+            "vehicle_knockback" => self.vehicle_knockback = parse_bool(v),
+            "knockback_min_speed" => num!(self.knockback_min_speed, v),
+            "observer_timeout" => num!(self.observer_timeout, v),
+            _ => {}
+        }
+    }
+
+    pub fn get(&self, k: &str) -> String {
+        match k {
+            "enabled" => if self.enabled { "1".to_string() } else { "0".to_string() },
+            "debug_log" => if self.debug_log { "1".to_string() } else { "0".to_string() },
+            "dump_classes" => if self.dump_classes { "1".to_string() } else { "0".to_string() },
+            "debug_dump" => if self.debug_dump { "1".to_string() } else { "0".to_string() },
+            "zombie_class" => self.zombie_class.to_string(),
+            "start_delay" => self.start_delay.to_string(),
+            "max_alive" => self.max_alive.to_string(),
+            "spawn_interval" => self.spawn_interval.to_string(),
+            "min_radius" => self.min_radius.to_string(),
+            "max_radius" => self.max_radius.to_string(),
+            "spawn_z_offset" => self.spawn_z_offset.to_string(),
+            "despawn_distance" => self.despawn_distance.to_string(),
+            "zombie_lifetime" => self.zombie_lifetime.to_string(),
+            "wave_mode" => if self.wave_mode { "1".to_string() } else { "0".to_string() },
+            "wave_start" => self.wave_start.to_string(),
+            "wave_growth" => self.wave_growth.to_string(),
+            "wave_pause" => self.wave_pause.to_string(),
+            "speed_multiplier" => self.speed_multiplier.to_string(),
+            "chase_mode" => self.chase_mode.to_string(),
+            "stop_distance" => self.stop_distance.to_string(),
+            "chase_scale" => self.chase_scale.to_string(),
+            "fix_controller" => if self.fix_controller { "1".to_string() } else { "0".to_string() },
+            "jump_when_stuck" => if self.jump_when_stuck { "1".to_string() } else { "0".to_string() },
+            "require_authority" => if self.require_authority { "1".to_string() } else { "0".to_string() },
+            "zombie_speed" => self.zombie_speed.to_string(),
+            "kinematic_jump" => self.kinematic_jump.to_string(),
+            "gravity" => self.gravity.to_string(),
+            "boss_every_waves" => self.boss_every_waves.to_string(),
+            "ai_takeover" => if self.ai_takeover { "1".to_string() } else { "0".to_string() },
+            "swap_controller" => if self.swap_controller { "1".to_string() } else { "0".to_string() },
+            "takeover_immediate" => if self.takeover_immediate { "1".to_string() } else { "0".to_string() },
+            "attack_function" => self.attack_function.to_string(),
+            "attack_range" => self.attack_range.to_string(),
+            "attack_interval" => self.attack_interval.to_string(),
+            "attack_face_angle" => self.attack_face_angle.to_string(),
+            "attack_height" => self.attack_height.to_string(),
+            "attack_los" => if self.attack_los { "1".to_string() } else { "0".to_string() },
+            "own_damage" => self.own_damage.to_string(),
+            "zombie_damage_mult" => self.zombie_damage_mult.to_string(),
+            "jump_min_distance" => self.jump_min_distance.to_string(),
+            "turn_speed" => self.turn_speed.to_string(),
+            "face_range" => self.face_range.to_string(),
+            "corpse_lifetime" => self.corpse_lifetime.to_string(),
+            "smart_steering" => if self.smart_steering { "1".to_string() } else { "0".to_string() },
+            "separation_radius" => self.separation_radius.to_string(),
+            "flank_amount" => self.flank_amount.to_string(),
+            "target_hysteresis" => self.target_hysteresis.to_string(),
+            "obstacle_avoid" => if self.obstacle_avoid { "1".to_string() } else { "0".to_string() },
+            "cliff_avoid" => if self.cliff_avoid { "1".to_string() } else { "0".to_string() },
+            "trace_length" => self.trace_length.to_string(),
+            "trace_hz" => self.trace_hz.to_string(),
+            "trace_channel" => self.trace_channel.to_string(),
+            "ground_spawn" => if self.ground_spawn { "1".to_string() } else { "0".to_string() },
+            "walk_speed" => self.walk_speed.to_string(),
+            "speed_variation" => self.speed_variation.to_string(),
+            "revive_cmc" => if self.revive_cmc { "1".to_string() } else { "0".to_string() },
+            "diag_snapshots" => if self.diag_snapshots { "1".to_string() } else { "0".to_string() },
+            "player_log" => if self.player_log { "1".to_string() } else { "0".to_string() },
+            "perf_log" => if self.perf_log { "1".to_string() } else { "0".to_string() },
+            "face_control" => if self.face_control { "1".to_string() } else { "0".to_string() },
+            "vehicle_attack" => if self.vehicle_attack { "1".to_string() } else { "0".to_string() },
+            "vehicle_breach_after" => self.vehicle_breach_after.to_string(),
+            "vehicle_damage_mult" => self.vehicle_damage_mult.to_string(),
+            "vehicle_push" => if self.vehicle_push { "1".to_string() } else { "0".to_string() },
+            "vehicle_push_impulse" => self.vehicle_push_impulse.to_string(),
+            "vehicle_reach" => self.vehicle_reach.to_string(),
+            "spawn_ahead" => if self.spawn_ahead { "1".to_string() } else { "0".to_string() },
+            "spawn_ahead_all" => if self.spawn_ahead_all { "1".to_string() } else { "0".to_string() },
+            "spawn_ahead_min_speed" => self.spawn_ahead_min_speed.to_string(),
+            "spawn_lead_time" => self.spawn_lead_time.to_string(),
+            "spawn_side_min_deg" => self.spawn_side_min_deg.to_string(),
+            "spawn_side_max_deg" => self.spawn_side_max_deg.to_string(),
+            "recycle_stuck" => self.recycle_stuck.to_string(),
+            "spawn_animation" => if self.spawn_animation { "1".to_string() } else { "0".to_string() },
+            "spawn_anim_time" => self.spawn_anim_time.to_string(),
+            "variants" => if self.variants { "1".to_string() } else { "0".to_string() },
+            "weight_common" => self.weight_common.to_string(),
+            "weight_runner" => self.weight_runner.to_string(),
+            "weight_tank" => self.weight_tank.to_string(),
+            "weight_brute" => self.weight_brute.to_string(),
+            "weight_jumper" => self.weight_jumper.to_string(),
+            "horde_push" => if self.horde_push { "1".to_string() } else { "0".to_string() },
+            "horde_push_force" => self.horde_push_force.to_string(),
+            "horde_push_min" => self.horde_push_min.to_string(),
+            "horde_push_max" => self.horde_push_max.to_string(),
+            "horde_push_max_speed" => self.horde_push_max_speed.to_string(),
+            "vehicle_knockback" => if self.vehicle_knockback { "1".to_string() } else { "0".to_string() },
+            "knockback_min_speed" => self.knockback_min_speed.to_string(),
+            "observer_timeout" => self.observer_timeout.to_string(),
+            _ => String::new(),
+        }
+    }
+
+    pub fn sanitize(&mut self) {
+        if self.max_radius < self.min_radius {
+            self.max_radius = self.min_radius + 500.0;
+        }
+        if self.max_alive == 0 {
+            self.max_alive = 1;
+        }
+        self.spawn_interval = self.spawn_interval.max(0.2);
+        self.spawn_anim_time = self.spawn_anim_time.clamp(0.5, 8.0);
+        self.horde_push_force = self.horde_push_force.max(0.0);
+        self.horde_push_max = self.horde_push_max.max(1.0);
+        if self.speed_multiplier <= 0.0 {
+            self.speed_multiplier = 1.0;
+        }
+        self.trace_hz = self.trace_hz.clamp(2.0, 30.0);
+        self.trace_length = self.trace_length.clamp(120.0, 1200.0);
+        self.speed_variation = self.speed_variation.clamp(0.0, 0.6);
+        self.target_hysteresis = self.target_hysteresis.max(1.0);
+        self.spawn_side_min_deg = self.spawn_side_min_deg.clamp(5.0, 80.0);
+        self.spawn_side_max_deg = self.spawn_side_max_deg.clamp(self.spawn_side_min_deg, 85.0);
+        self.spawn_lead_time = self.spawn_lead_time.clamp(0.0, 10.0);
+    }
 }
+
+pub const KEYS: [&str; 89] = ["enabled", "debug_log", "dump_classes", "debug_dump", "zombie_class", "start_delay", "max_alive", "spawn_interval", "min_radius", "max_radius", "spawn_z_offset", "despawn_distance", "zombie_lifetime", "wave_mode", "wave_start", "wave_growth", "wave_pause", "speed_multiplier", "chase_mode", "stop_distance", "chase_scale", "fix_controller", "jump_when_stuck", "require_authority", "zombie_speed", "kinematic_jump", "gravity", "boss_every_waves", "ai_takeover", "swap_controller", "takeover_immediate", "attack_function", "attack_range", "attack_interval", "attack_face_angle", "attack_height", "attack_los", "own_damage", "zombie_damage_mult", "jump_min_distance", "turn_speed", "face_range", "corpse_lifetime", "smart_steering", "separation_radius", "flank_amount", "target_hysteresis", "obstacle_avoid", "cliff_avoid", "trace_length", "trace_hz", "trace_channel", "ground_spawn", "walk_speed", "speed_variation", "revive_cmc", "diag_snapshots", "player_log", "perf_log", "face_control", "vehicle_attack", "vehicle_breach_after", "vehicle_damage_mult", "vehicle_push", "vehicle_push_impulse", "vehicle_reach", "spawn_ahead", "spawn_ahead_all", "spawn_ahead_min_speed", "spawn_lead_time", "spawn_side_min_deg", "spawn_side_max_deg", "recycle_stuck", "spawn_animation", "spawn_anim_time", "variants", "weight_common", "weight_runner", "weight_tank", "weight_brute", "weight_jumper", "horde_push", "horde_push_force", "horde_push_min", "horde_push_max", "horde_push_max_speed", "vehicle_knockback", "knockback_min_speed", "observer_timeout"];

@@ -39,6 +39,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
+name = "brickhud"
+version = "3.1.0"
+dependencies = [
+ "brickrust",
+ "brickworks",
+]
+
+[[package]]
 name = "brickrust"
 version = "0.1.1"
 source = "git+https://github.com/KoT3isGood/brickrust?rev=994add65880e2057c141968c6700942f8f9020f1#994add65880e2057c141968c6700942f8f9020f1"
@@ -251,8 +259,9 @@ dependencies = [
 
 [[package]]
 name = "zombie_anymap"
-version = "0.9.0"
+version = "1.0.1"
 dependencies = [
+ "brickhud",
  "brickrust",
  "brickworks",
 ]

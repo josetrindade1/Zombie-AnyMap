@@ -4,6 +4,31 @@ All notable changes to Zombie AnyMap. The project follows semantic-ish versionin
 (`0.x`: anything may change). Versions before 0.8 were pre-release builds shared privately; they are
 listed here for history.
 
+## [1.0.1]
+
+> Not compiled or field-tested yet.
+
+### Fixed
+- "Watcher" zombies (only stand and stare): zombies idle for `observer_timeout` seconds are replaced at any
+  distance, and living zombies the mod no longer tracks are removed. Both log an `OBSERVADOR` line.
+
+### Changed
+- All zombies have green skin; variants change only shirt and pants.
+
+## [1.0.0]
+
+> Not compiled or field-tested yet.
+
+### Added
+- In-game panel (F6) built on BrickRigsHud: on/off, restart, clear, skip/previous/choose wave, spawn a variant,
+  freeze, difficulty presets, every numeric and boolean option, status card, radar and wave banner.
+
+### Changed
+- Only the host runs the mod (`require_authority` is now always on).
+
+### Fixed
+- On a listen server the mod ran once per connected player each frame (timers too fast).
+
 ## [0.9.0]
 
 > Not compiled or field-tested yet.

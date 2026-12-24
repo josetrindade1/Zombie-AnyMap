@@ -49,7 +49,7 @@ MREL="$ROOT/target/$TARGET/release"
 mkdir -p "$MREL/deps" "$MREL/build/deps"
 cp "$REL/libbrickworks.dll.a" "$MREL/deps/"
 cp "$REL/libbrickworks.dll.a" "$MREL/build/deps/"
-( cd "$ROOT" && cargo build --release --locked --target "$TARGET" )
+( cd "$ROOT" && cargo build --release --target "$TARGET" )
 
 mkdir -p "$OUT"
 cp "$REL/xinput1_3.dll" "$REL/brickworks.dll" "$MREL/zombie_anymap.dll" "$OUT/"

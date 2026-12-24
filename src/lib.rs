@@ -30,7 +30,7 @@ use std::io::Write;
 
 set_module_name!(b"zombie_anymap\0");
 
-const VERSION: &str = "0.9.0";
+const VERSION: &str = "1.0.1";
 const PI: f32 = core::f32::consts::PI;
 
 #[no_mangle]
@@ -38,7 +38,7 @@ extern "C" fn mod_info() -> ModInfo {
     ModInfo {
         name: b"Zombie AnyMap\0".as_ptr(),
         description: b"Zombies on any map: custom AI, vehicles, spawn-ahead, melee combat and waves. Config: zombie_anymap.ini\0".as_ptr(),
-        version: b"0.9.0\0".as_ptr(),
+        version: b"1.0.1\0".as_ptr(),
         game_version: b"1.11.5\0".as_ptr(),
         authors: b"Belgica\0".as_ptr(),
     }
@@ -89,6 +89,7 @@ macro_rules! dlog {
 }
 
 mod horde;
+mod panel;
 
 /// Reads an FName without crashing the game if the index is invalid.
 unsafe fn safe_name(n: &FName) -> String {
@@ -247,6 +248,8 @@ struct Z {
     knock_t: f32,
     knock: (f32, f32),
     hit_cd: f32,
+    idle_t: f32,
+    idle_pos: FVector,
 }
 
 struct State {
@@ -297,6 +300,7 @@ struct State {
     vehicles: Vec<VehInfo>,
     requeued: u32,
     wave_requeued: u32,
+    spawned: Vec<(usize, i32)>,
     recycled: u32,
     ahead_spawns: u32,
     breaches: u32,
@@ -353,6 +357,7 @@ impl State {
             vehicles: Vec::new(),
             requeued: 0,
             wave_requeued: 0,
+            spawned: Vec::new(),
             recycled: 0,
             ahead_spawns: 0,
             breaches: 0,
@@ -2139,6 +2144,8 @@ unsafe fn spawn_one(st: &mut State, boss: bool) -> bool {
         knock_t: 0.0,
         knock: (0.0, 0.0),
         hit_cd: 0.0,
+        idle_t: 0.0,
+        idle_pos: FVector::default(),
     };
     if c.walk_speed > 0.0 {
         let cmc = read_ptr(a as *mut UObject, "CharacterMovement");
@@ -2737,7 +2744,7 @@ unsafe fn maintenance(st: &mut State) {
             kept.push(z);
             continue;
         };
-        if z.emerge_dur > 0.0 || z.knock_t > 0.0 || is_down(u) {
+        if panel::FROZEN || z.emerge_dur > 0.0 || z.knock_t > 0.0 || is_down(u) {
             z.stuck = 0;
             z.fstuck = 0;
             z.last_pos = zp;
@@ -2954,8 +2961,19 @@ unsafe fn begin_wave(st: &mut State, wave: u32) {
 }
 
 unsafe fn update(pc: *mut UObject, dt: f32) {
+    // a listen server ticks one PlayerController per connected player: run only for the local one
+    if call_bool(pc, "IsLocalController") == Some(false) {
+        return;
+    }
+    let host = has_authority(pc);
+    panel::IS_HOST = Some(host);
+    if !host {
+        return; // only the host runs the mod
+    }
     let c = cfg();
+    panel::sync_melee();
     if !c.enabled {
+        panel::disable();
         return;
     }
     let t_start = std::time::Instant::now();
@@ -2985,8 +3003,11 @@ unsafe fn update(pc: *mut UObject, dt: f32) {
         refresh_players(st, pc, ppawn);
     }
     update_player_motion(st, dt);
-    horde::frame(st, dt);
-    if !st.zombies.is_empty() {
+    panel::run_commands(st);
+    if !panel::FROZEN {
+        horde::frame(st, dt);
+    }
+    if !panel::FROZEN && !st.zombies.is_empty() {
         drive_zombies(st, dt);
     }
 
@@ -2997,13 +3018,7 @@ unsafe fn update(pc: *mut UObject, dt: f32) {
     let step = st.accum.min(1.0);
     st.accum = 0.0;
 
-    if c.require_authority && !has_authority(pc) {
-        if !st.auth_logged {
-            st.auth_logged = true;
-            ilog!("voce NAO e o host desta partida (sem autoridade); o mod fica pausado aqui");
-        }
-        return;
-    }
+    panel::update_radar(st, ppos);
 
     st.clock += step;
     st.maint_timer += step;
@@ -3053,16 +3068,19 @@ unsafe fn update(pc: *mut UObject, dt: f32) {
     if st.maint_timer >= 1.0 {
         st.maint_timer = 0.0;
         maintenance(st);
+        horde::watchdog(st);
     }
 
     match st.phase {
         Phase::Delay => {
-            if st.clock >= c.start_delay {
+            if st.clock >= c.start_delay && !panel::PAUSED {
                 begin_wave(st, 1);
             }
         }
         Phase::Pause => {
-            st.phase_timer -= step;
+            if !panel::PAUSED {
+                st.phase_timer -= step;
+            }
             if st.phase_timer <= 0.0 {
                 let next = st.wave + 1;
                 begin_wave(st, next);
@@ -3070,14 +3088,14 @@ unsafe fn update(pc: *mut UObject, dt: f32) {
         }
         Phase::Active => {
             st.spawn_timer -= step;
-            let can_spawn = st.zombies.len() < c.max_alive && (!c.wave_mode || st.to_spawn > 0);
+            let can_spawn = !panel::PAUSED && st.zombies.len() < c.max_alive && (!c.wave_mode || st.to_spawn > 0);
             if st.spawn_timer <= 0.0 && can_spawn {
                 st.spawn_timer = c.spawn_interval;
                 if spawn_one(st, false) && c.wave_mode {
                     st.to_spawn -= 1;
                 }
             }
-            if st.boss_pending && st.spawn_timer <= 0.0 && st.zombies.len() < c.max_alive + 1 {
+            if !panel::PAUSED && st.boss_pending && st.spawn_timer <= 0.0 && st.zombies.len() < c.max_alive + 1 {
                 if h_valid(&st.boss_class) && spawn_one(st, true) {
                     ilog!("chefe spawnado na onda {}", st.wave);
                 }
@@ -3138,7 +3156,8 @@ unsafe extern "C" fn tick_hook(act: *mut AActor, dt: f32) {
     update(&mut (*act).uobject as *mut UObject, dt);
 }
 
-unsafe fn on_construct(_params: *mut FStaticConstructObjectParameters, obj: *mut UObjectBase) {
+unsafe fn on_construct(params: *mut FStaticConstructObjectParameters, obj: *mut UObjectBase) {
+    brickhud::runtime::on_construct(params, obj);
     if obj.is_null() {
         return;
     }
@@ -3169,6 +3188,8 @@ unsafe fn on_load_map() {
     TOOLS.calibrated = false;
     TOOLS.trace_ok = false;
     FN_CACHE.clear();
+    panel::reset();
+    brickhud::runtime::on_load_map();
     ilog!("mapa carregado, estado reiniciado");
 }
 
@@ -3197,4 +3218,5 @@ pub unsafe extern "C" fn mod_init() {
     brickrust::hook_construct_uobject(on_construct);
     brickrust::hook_post_load_map(on_load_map);
     brickrust::hook_post_engine_init(on_engine_init);
+    panel::init(mod_init as *const () as usize);
 }

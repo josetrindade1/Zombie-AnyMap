@@ -12,25 +12,28 @@ pub(crate) struct Variant {
     pub(crate) jump_z: f32,
     /// uses the boss StaticInfo (10x MaxHealth)
     pub(crate) tough: bool,
-    /// linear RGB for Skin_Color, Shirt_Color, Pants_Color of M_Zombie (None = game's look)
-    pub(crate) colors: Option<[[f32; 3]; 3]>,
+    /// linear RGB for Shirt_Color and Pants_Color of M_Zombie (None = game's clothes); the skin is always SKIN
+    pub(crate) colors: Option<[[f32; 3]; 2]>,
 }
 
 pub(crate) const VARIANTS: [Variant; 5] = [
     Variant { name: "comum", speed: 1.0, damage: 1.0, scale: 1.0, push: 1.0, jump_z: 0.0, tough: false, colors: None },
     // red shirt
     Variant { name: "corredor", speed: 1.45, damage: 0.7, scale: 0.92, push: 0.7, jump_z: 0.0, tough: false,
-        colors: Some([[0.45, 0.30, 0.20], [0.80, 0.02, 0.02], [0.03, 0.03, 0.03]]) },
+        colors: Some([[0.80, 0.02, 0.02], [0.03, 0.03, 0.03]]) },
     // big, blue shirt, grey skin
     Variant { name: "tanque", speed: 0.65, damage: 1.3, scale: 1.3, push: 3.0, jump_z: 0.0, tough: true,
-        colors: Some([[0.12, 0.14, 0.13], [0.01, 0.04, 0.30], [0.02, 0.02, 0.05]]) },
+        colors: Some([[0.01, 0.04, 0.30], [0.02, 0.02, 0.05]]) },
     // black shirt, orange pants
     Variant { name: "bruto", speed: 0.9, damage: 1.8, scale: 1.12, push: 1.8, jump_z: 0.0, tough: false,
-        colors: Some([[0.20, 0.35, 0.08], [0.005, 0.005, 0.005], [0.70, 0.18, 0.0]]) },
+        colors: Some([[0.005, 0.005, 0.005], [0.70, 0.18, 0.0]]) },
     // purple
     Variant { name: "saltador", speed: 1.15, damage: 0.9, scale: 0.97, push: 0.9, jump_z: 750.0, tough: false,
-        colors: Some([[0.25, 0.45, 0.25], [0.25, 0.01, 0.45], [0.12, 0.01, 0.22]]) },
+        colors: Some([[0.25, 0.01, 0.45], [0.12, 0.01, 0.22]]) },
 ];
+
+/// every zombie has the same green skin
+const SKIN: [f32; 3] = [0.12, 0.36, 0.10];
 
 /// depth (relative units) the mesh starts below its normal position
 const DEPTH: f32 = 180.0;
@@ -40,8 +43,14 @@ static mut FX_DIRT: Option<Handle> = None;
 static mut FX_SOUND: Option<Handle> = None;
 static mut TOUGH_INFO: Option<Handle> = None;
 
+/// Set by the panel's "spawn now" buttons.
+pub(crate) static mut FORCE: Option<usize> = None;
+
 /// Weighted choice; variants unlock as the waves go by.
 fn pick_variant(wave: u32) -> usize {
+    if let Some(v) = unsafe { FORCE } {
+        return v.min(VARIANTS.len() - 1);
+    }
     let c = cfg();
     if !c.variants {
         return 0;
@@ -88,7 +97,7 @@ unsafe fn set_color(mid: *mut UObject, name: &'static str, rgb: [f32; 3]) {
     f.call();
 }
 
-unsafe fn paint(mesh: *mut UObject, colors: [[f32; 3]; 3]) {
+unsafe fn paint(mesh: *mut UObject, colors: Option<[[f32; 3]; 2]>) {
     let mut count = 1i32;
     if let Some(mut f) = FnCall::new(mesh, "GetNumMaterials") {
         f.call();
@@ -103,9 +112,11 @@ unsafe fn paint(mesh: *mut UObject, colors: [[f32; 3]; 3]) {
         let mid = f.ret_ptr();
         if mid > 0x10000 {
             let mid = mid as *mut UObject;
-            set_color(mid, "Skin_Color", colors[0]);
-            set_color(mid, "Shirt_Color", colors[1]);
-            set_color(mid, "Pants_Color", colors[2]);
+            set_color(mid, "Skin_Color", SKIN);
+            if let Some([shirt, pants]) = colors {
+                set_color(mid, "Shirt_Color", shirt);
+                set_color(mid, "Pants_Color", pants);
+            }
         }
     }
 }
@@ -181,9 +192,10 @@ pub(crate) unsafe fn on_spawn(st: &mut State, z: &mut Z, loc: FVector, grounded:
             None => ilog!("zumbi #{}: StaticInfo do chefe nao carregado; tanque fica com vida normal", z.id),
         }
     }
-    if let (Some(colors), false) = (v.colors, mesh.is_null()) {
-        paint(mesh, colors);
+    if !mesh.is_null() {
+        paint(mesh, v.colors);
     }
+    st.spawned.push((z.ptr, z.idx));
     if !cmc.is_null() {
         if v.speed != 1.0 {
             if let Some(s) = read_f32(cmc, "MaxWalkSpeed") {
@@ -458,5 +470,87 @@ pub(crate) unsafe fn scale_active_actions(u: *mut UObject, cdos: &[usize], mult:
         if p > 0x10000 && !cdos.contains(&p) && class_name_of(p as *mut UObject).contains("MeleeAction") {
             write_f32(p as *mut UObject, "MeleeDamage", orig * mult);
         }
+    }
+}
+
+/// 1 Hz. Gets rid of "watcher" zombies: ones that only stand and stare, and ones the mod lost track of.
+pub(crate) unsafe fn watchdog(st: &mut State) {
+    let c = cfg();
+
+    // 1) spawned by the mod, still alive in the world, but no longer in any list
+    let tracked: Vec<usize> = st.zombies.iter().map(|z| z.ptr).chain(st.corpses.iter().map(|(h, _)| h.ptr)).collect();
+    st.spawned.retain(|&(ptr, idx)| {
+        if !obj_valid(ptr, idx) {
+            return false;
+        }
+        let u = ptr as *mut UObject;
+        if call_bool(u, "IsActorBeingDestroyed") == Some(true) {
+            return false;
+        }
+        if tracked.contains(&ptr) {
+            return true;
+        }
+        if call_bool(u, "IsDead") == Some(true) {
+            return false;
+        }
+        ilog!("OBSERVADOR: zumbi fora da lista do mod; removendo");
+        destroy_actor(&Handle { ptr, idx });
+        true // checked again next second, in case the destroy did not take
+    });
+
+    // 2) tracked, but neither moving nor attacking for too long, at any distance
+    if c.observer_timeout <= 0.0 || panel::FROZEN {
+        return;
+    }
+    let now = st.clock;
+    let mut gone: Vec<usize> = Vec::new();
+    for z in st.zombies.iter_mut() {
+        if !obj_valid(z.ptr, z.idx) {
+            continue;
+        }
+        let a = z.ptr as *mut AActor;
+        let u = a as *mut UObject;
+        let Some(zp) = get_actor_location(a) else { continue };
+        let busy = z.emerge_dur > 0.0
+            || z.knock_t > 0.0
+            || z.attack_until > now
+            || call_bool(u, "IsPerformingMeleeAction") == Some(true)
+            || call_bool(u, "IsDead") == Some(true)
+            || is_down(u);
+        if busy || dist2(&zp, &z.idle_pos) > 80.0 {
+            z.idle_t = 0.0;
+            z.idle_pos = zp;
+            continue;
+        }
+        z.idle_t += 1.0;
+        if z.idle_t >= c.observer_timeout {
+            let cmc = read_ptr(u, "CharacterMovement");
+            let near = st.players.iter().map(|p| dist2(&zp, &p.pos)).fold(f32::MAX, f32::min);
+            ilog!(
+                "OBSERVADOR: zumbi #{} parado {:.0}s a {:.0}cm | proprio={} cinematico={} trocou_ctrl={} controlador={} cmc_ativo={:?} modo={:?} | removido, volta a nascer",
+                z.id,
+                z.idle_t,
+                near,
+                z.own,
+                z.kin,
+                z.swapped,
+                class_name_of(controller_of(a)),
+                if cmc.is_null() { None } else { call_bool(cmc, "IsActive") },
+                if cmc.is_null() { None } else { read_u8(cmc, "MovementMode") }
+            );
+            destroy_actor(&Handle { ptr: z.ptr, idx: z.idx });
+            gone.push(z.ptr);
+        }
+    }
+    if gone.is_empty() {
+        return;
+    }
+    st.zombies.retain(|z| !gone.contains(&z.ptr));
+    if c.wave_mode {
+        // same per-wave respawn limit as the other recycling
+        let size = c.wave_start + c.wave_growth * st.wave.saturating_sub(1);
+        let back = (gone.len() as u32).min((size * 2).saturating_sub(st.wave_requeued));
+        st.wave_requeued += back;
+        st.to_spawn += back;
     }
 }

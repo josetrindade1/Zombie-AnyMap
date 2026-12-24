@@ -1,0 +1,14 @@
+[package]
+name = "brickhud"
+version = "3.1.0"
+edition = "2021"
+description = "Vendored BrickRigsHud library, embedded in Zombie AnyMap"
+license = "MIT"
+
+[features]
+default = ["engine"]
+engine = ["dep:brickrust", "dep:brickworks"]
+
+[dependencies]
+brickrust = { git = "https://github.com/KoT3isGood/brickrust", rev = "994add65880e2057c141968c6700942f8f9020f1", features = ["br_1_11"], optional = true }
+brickworks = { git = "https://github.com/KoT3isGood/brickrust", rev = "994add65880e2057c141968c6700942f8f9020f1", optional = true }
