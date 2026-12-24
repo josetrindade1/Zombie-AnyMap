@@ -30,7 +30,7 @@ use std::io::Write;
 
 set_module_name!(b"zombie_anymap\0");
 
-const VERSION: &str = "0.8.0";
+const VERSION: &str = "0.9.0";
 const PI: f32 = core::f32::consts::PI;
 
 #[no_mangle]
@@ -38,7 +38,7 @@ extern "C" fn mod_info() -> ModInfo {
     ModInfo {
         name: b"Zombie AnyMap\0".as_ptr(),
         description: b"Zombies on any map: custom AI, vehicles, spawn-ahead, melee combat and waves. Config: zombie_anymap.ini\0".as_ptr(),
-        version: b"0.8.0\0".as_ptr(),
+        version: b"0.9.0\0".as_ptr(),
         game_version: b"1.11.5\0".as_ptr(),
         authors: b"Belgica\0".as_ptr(),
     }
@@ -87,6 +87,8 @@ macro_rules! ilog {
 macro_rules! dlog {
     ($($arg:tt)*) => {{ if cfg().debug_log { log_line(&format!($($arg)*)); } }};
 }
+
+mod horde;
 
 /// Reads an FName without crashing the game if the index is invalid.
 unsafe fn safe_name(n: &FName) -> String {
@@ -234,6 +236,17 @@ struct Z {
     // diagnostics
     snap: u8,
     dead: bool,
+    // v0.9: variant, rising animation, knockback
+    variant: usize,
+    emerge_t: f32,
+    emerge_dur: f32,
+    fx_t: f32,
+    mesh_base: FVector,
+    mesh_rot: FVector,
+    walk: f32,
+    knock_t: f32,
+    knock: (f32, f32),
+    hit_cd: f32,
 }
 
 struct State {
@@ -283,6 +296,7 @@ struct State {
     // v0.8
     vehicles: Vec<VehInfo>,
     requeued: u32,
+    wave_requeued: u32,
     recycled: u32,
     ahead_spawns: u32,
     breaches: u32,
@@ -338,6 +352,7 @@ impl State {
             target_switches: 0,
             vehicles: Vec::new(),
             requeued: 0,
+            wave_requeued: 0,
             recycled: 0,
             ahead_spawns: 0,
             breaches: 0,
@@ -552,6 +567,11 @@ unsafe fn controller_of(a: *mut AActor) -> *mut UObject {
     let mut r = RetPtr { value: core::ptr::null_mut() };
     (*a).uobject.CallFunction("GetController", &mut r as *mut RetPtr);
     r.value as *mut UObject
+}
+
+/// Knocked out (not dead): must not be driven or have its movement "revived".
+unsafe fn is_down(a: *mut UObject) -> bool {
+    call_bool(a, "IsUnconscious") == Some(true)
 }
 
 unsafe fn has_authority(a: *mut UObject) -> bool {
@@ -1584,6 +1604,10 @@ unsafe fn swap_controller(z: &mut Z, target: *mut AActor, now: f32) -> u8 {
         return 0;
     };
     p.ptr("InPawn", a as usize);
+    // release the pawn from the game's controller before the new one takes it
+    if !old.is_null() && has_function(old, "UnPossess") {
+        (*old).CallFunction("UnPossess", core::ptr::null_mut::<u8>());
+    }
     p.call();
     if controller_of(a) as usize == nu as usize {
         finish_swap(z, nu, old, target);
@@ -1610,6 +1634,14 @@ unsafe fn finish_swap(z: &mut Z, nu: *mut UObject, old: *mut UObject, target: *m
     set_focus(nu, target);
 }
 
+/// StopLogic alone often does not stick (the tree reports running again): also stop the component's tick.
+unsafe fn freeze_brain(brain: *mut UObject) {
+    if !brain.is_null() && has_function(brain, "SetComponentTickEnabled") {
+        let mut p = RawParams::new(); // bEnabled = false
+        (*brain).CallFunction("SetComponentTickEnabled", &mut p as *mut RawParams);
+    }
+}
+
 /// Plan B: the game's controller stays, but its behavior tree is stopped (StopLogic).
 unsafe fn take_over_stop(st: &State, z: &mut Z, target: *mut AActor) {
     let a = z.ptr as *mut AActor;
@@ -1620,6 +1652,18 @@ unsafe fn take_over_stop(st: &State, z: &mut Z, target: *mut AActor) {
         return;
     }
     let before = is_running(brain);
+    // The game's controller has bStopAILogicOnUnposses=true and bStartAILogicOnPossess=false:
+    // releasing and taking the pawn back cleans up the behavior tree and it does not start again.
+    if has_function(ctrl, "UnPossess") {
+        if let Some(mut p) = FnCall::new(ctrl, "Possess") {
+            p.ptr("InPawn", a as usize);
+            (*ctrl).CallFunction("UnPossess", core::ptr::null_mut::<u8>());
+            p.call();
+            if controller_of(a) != ctrl {
+                ilog!("zumbi #{}: o controlador do jogo nao reassumiu o zumbi", z.id);
+            }
+        }
+    }
     let mut how = "nenhuma";
     let mut empty = RawParams::new();
     if has_function(brain, "StopLogic") {
@@ -1627,6 +1671,7 @@ unsafe fn take_over_stop(st: &State, z: &mut Z, target: *mut AActor) {
         how = "StopLogic";
     }
     z.own = how != "nenhuma";
+    freeze_brain(brain);
     z.ctrl = ctrl as usize;
     z.ctrl_idx = if ctrl.is_null() { -1 } else { (*ctrl).internal_index };
     set_focus(ctrl, target);
@@ -1764,7 +1809,12 @@ unsafe fn kinematic_step(z: &mut Z, dir: (f32, f32), speed: f32, moving: bool, d
     let dt = dt.min(0.05);
     z.vz = (z.vz - c.gravity * dt).max(-3000.0);
     let (mx, my) = if moving { (dir.0 * speed * dt, dir.1 * speed * dt) } else { (0.0, 0.0) };
-    let target = FVector { x: zp.x + mx, y: zp.y + my, z: zp.z + z.vz * dt };
+    // two separate sweeps: a single diagonal one stops at the floor and loses the horizontal step
+    if moving {
+        set_actor_location(a, &FVector { x: zp.x + mx, y: zp.y + my, z: zp.z }, true);
+    }
+    let Some(mid) = get_actor_location(a) else { return };
+    let target = FVector { x: mid.x, y: mid.y, z: mid.z + z.vz * dt };
     set_actor_location(a, &target, true);
     let Some(after) = get_actor_location(a) else { return };
     if z.vz < 0.0 && after.z > target.z + 0.05 {
@@ -2079,6 +2129,16 @@ unsafe fn spawn_one(st: &mut State, boss: bool) -> bool {
         last_push: -10.0,
         snap: 0,
         dead: false,
+        variant: 0,
+        emerge_t: 0.0,
+        emerge_dur: 0.0,
+        fx_t: 0.0,
+        mesh_base: FVector::default(),
+        mesh_rot: FVector::default(),
+        walk: 0.0,
+        knock_t: 0.0,
+        knock: (0.0, 0.0),
+        hit_cd: 0.0,
     };
     if c.walk_speed > 0.0 {
         let cmc = read_ptr(a as *mut UObject, "CharacterMovement");
@@ -2090,6 +2150,7 @@ unsafe fn spawn_one(st: &mut State, boss: bool) -> bool {
     if c.ai_takeover && c.takeover_immediate && st.navmesh == Some(false) {
         take_over(st, &mut z);
     }
+    horde::on_spawn(st, &mut z, loc, grounded);
     if use_ahead {
         st.ahead_spawns += 1;
         if st.requeued > 0 {
@@ -2316,7 +2377,7 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
     let n = st.zombies.len();
     let mut locs: Vec<Option<FVector>> = Vec::with_capacity(n);
     for z in st.zombies.iter() {
-        locs.push(if controlled(c, z) && obj_valid(z.ptr, z.idx) { get_actor_location(z.ptr as *mut AActor) } else { None });
+        locs.push(if controlled(c, z) && obj_valid(z.ptr, z.idx) && z.emerge_dur <= 0.0 && z.knock_t <= 0.0 && !is_down(z.ptr as *mut UObject) { get_actor_location(z.ptr as *mut AActor) } else { None });
     }
 
     for i in 0..n {
@@ -2493,9 +2554,10 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
             let busy = call_bool(u, "IsPerformingMeleeAction").unwrap_or(false);
             if !busy {
                 z.last_attack = clock;
-                let scale_veh = goal_is_veh && (c.vehicle_damage_mult - c.zombie_damage_mult).abs() > 0.001;
-                if scale_veh {
-                    set_melee_mult(&st.melee_cdos, c.vehicle_damage_mult);
+                let mult = (if goal_is_veh { c.vehicle_damage_mult } else { c.zombie_damage_mult }) * horde::VARIANTS[z.variant].damage;
+                let scale_dmg = (mult - c.zombie_damage_mult).abs() > 0.001;
+                if scale_dmg {
+                    set_melee_mult(&st.melee_cdos, mult);
                 }
                 let mut ok = true;
                 if let Some(f) = atk {
@@ -2509,7 +2571,8 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
                         }
                     }
                 }
-                if scale_veh {
+                if scale_dmg {
+                    horde::scale_active_actions(u, &st.melee_cdos, mult);
                     set_melee_mult(&st.melee_cdos, c.zombie_damage_mult);
                 }
                 if ok {
@@ -2538,7 +2601,7 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
                     );
                 }
                 if c.own_damage > 0.0 && ok && !goal_is_veh {
-                    apply_damage(tgt.ptr as *mut AActor, a, c.own_damage);
+                    apply_damage(tgt.ptr as *mut AActor, a, c.own_damage * horde::VARIANTS[z.variant].damage);
                 }
             }
         }
@@ -2576,7 +2639,7 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
                 vy /= nrm;
             }
         }
-        let speed = c.zombie_speed * z.speed_mult;
+        let speed = c.zombie_speed * z.speed_mult * horde::VARIANTS[z.variant].speed;
         if use_kin {
             kinematic_step(z, (vx, vy), speed, true, dt);
         } else if c.chase_mode == 2 || z.forced || z.own {
@@ -2589,7 +2652,7 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
             z.last_jump = clock;
             if use_kin {
                 if z.grounded {
-                    z.vz = c.kinematic_jump;
+                    z.vz = c.kinematic_jump.max(horde::VARIANTS[z.variant].jump_z);
                     z.grounded = false;
                 }
             } else {
@@ -2667,13 +2730,20 @@ unsafe fn maintenance(st: &mut State) {
         }
         if c.zombie_lifetime > 0.0 && now - z.born > c.zombie_lifetime {
             destroy_actor(&Handle { ptr: z.ptr, idx: z.idx });
-            finished += 1;
+            dlog!("zumbi #{} removido por tempo de vida (nao conta como morte)", z.id);
             continue;
         }
         let Some(zp) = get_actor_location(a) else {
             kept.push(z);
             continue;
         };
+        if z.emerge_dur > 0.0 || z.knock_t > 0.0 || is_down(u) {
+            z.stuck = 0;
+            z.fstuck = 0;
+            z.last_pos = zp;
+            kept.push(z);
+            continue;
+        }
         // nearest player and its distance limit (grows with speed: a fast car leaves zombies behind)
         let (mut d, mut lim) = (f32::MAX, c.despawn_distance);
         for p in st.players.iter() {
@@ -2725,6 +2795,13 @@ unsafe fn maintenance(st: &mut State) {
                 ilog!("zumbi #{}: troca de controlador NAO pegou (atual={}); usando StopLogic", z.id, class_name_of(cur));
                 destroy_actor(&Handle { ptr: z.swap_new, idx: z.swap_new_idx });
                 z.swap_new = 0;
+                // give the pawn back to the old controller if it was left without one
+                if controller_of(a).is_null() && obj_valid(z.swap_old, z.swap_old_idx) {
+                    if let Some(mut p) = FnCall::new(z.swap_old as *mut UObject, "Possess") {
+                        p.ptr("InPawn", a as usize);
+                        p.call();
+                    }
+                }
                 take_over_stop(st, &mut z, target);
             }
         }
@@ -2775,6 +2852,7 @@ unsafe fn maintenance(st: &mut State) {
             if running == Some(true) && has_function(brain, "StopLogic") {
                 let mut empty = RawParams::new();
                 (*brain).CallFunction("StopLogic", &mut empty as *mut RawParams);
+                freeze_brain(brain);
             }
             if let Some(t) = st.players.iter().find(|p| p.ptr == z.target) {
                 set_focus(ctrl, t.ptr as *mut AActor);
@@ -2794,10 +2872,19 @@ unsafe fn maintenance(st: &mut State) {
     }
     st.zombies = kept;
     st.killed_total += finished;
-    st.requeued += requeue;
+    // each wave only gets a limited number of respawns, otherwise zombies that keep getting stuck
+    // are recycled forever and the wave never ends
     if c.wave_mode {
+        let size = c.wave_start + c.wave_growth * st.wave.saturating_sub(1);
+        let allowed = (size * 2).saturating_sub(st.wave_requeued);
+        if requeue > allowed {
+            ilog!("onda {}: limite de reaparecimentos atingido; {} zumbi(s) removido(s) sem voltar", st.wave, requeue - allowed);
+            requeue = allowed;
+        }
+        st.wave_requeued += requeue;
         st.to_spawn += requeue;
     }
+    st.requeued += requeue;
 
     // player health: logs every time it changes (to tune the damage)
     if c.player_log {
@@ -2840,6 +2927,8 @@ unsafe fn maintenance(st: &mut State) {
 unsafe fn begin_wave(st: &mut State, wave: u32) {
     let c = cfg();
     st.wave = wave;
+    st.wave_requeued = 0;
+    st.requeued = 0;
     st.to_spawn = c.wave_start + c.wave_growth * (wave - 1);
     st.spawn_timer = 0.0;
     st.phase = Phase::Active;
@@ -2896,6 +2985,7 @@ unsafe fn update(pc: *mut UObject, dt: f32) {
         refresh_players(st, pc, ppawn);
     }
     update_player_motion(st, dt);
+    horde::frame(st, dt);
     if !st.zombies.is_empty() {
         drive_zombies(st, dt);
     }

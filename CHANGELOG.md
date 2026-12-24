@@ -4,6 +4,38 @@ All notable changes to Zombie AnyMap. The project follows semantic-ish versionin
 (`0.x`: anything may change). Versions before 0.8 were pre-release builds shared privately; they are
 listed here for history.
 
+## [0.9.0]
+
+> Not compiled or field-tested yet.
+
+### Added
+- Rising-from-the-ground spawn animation with the game's dirt particle and sound.
+- Five variants with their own `Skin_Color` / `Shirt_Color` / `Pants_Color`, size, speed, damage and push strength.
+- Horde pushing: zombies on the same vehicle add their force.
+- Moving vehicles throw zombies and lose a little speed.
+
+## [0.8.2]
+
+> Not compiled or field-tested yet.
+
+### Fixed
+- Plan B now releases and re-possesses the zombie, which cleans up the game's behavior tree for good
+  (`bStopAILogicOnUnposses=true`, `bStartAILogicOnPossess=false` in `BP_ZombieAIController`).
+- Unconscious zombies are no longer driven, counted as stuck or "revived" (`IsUnconscious`).
+
+## [0.8.1]
+
+> Not compiled or field-tested yet.
+
+### Fixed
+- Waves could never end: stuck or left-behind zombies were requeued without limit (now up to 2x the wave size).
+- Zombies removed by `zombie_lifetime` were counted as kills.
+- Kinematic movement lost the horizontal step when the single diagonal sweep hit the floor.
+
+### Changed (experimental)
+- `UnPossess` on the game's controller before the new one possesses the zombie.
+- The behavior tree component's tick is disabled after `StopLogic`.
+
 ## [0.8.0] — vehicles, spawn-ahead, head/rotation sync
 
 > Compiles; **not field-tested yet** (see the README status section).

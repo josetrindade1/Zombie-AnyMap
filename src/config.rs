@@ -80,6 +80,22 @@ pub struct Config {
     pub spawn_side_min_deg: f32,
     pub spawn_side_max_deg: f32,
     pub recycle_stuck: f32,
+    // --- v0.9 ---
+    pub spawn_animation: bool,
+    pub spawn_anim_time: f32,
+    pub variants: bool,
+    pub weight_common: f32,
+    pub weight_runner: f32,
+    pub weight_tank: f32,
+    pub weight_brute: f32,
+    pub weight_jumper: f32,
+    pub horde_push: bool,
+    pub horde_push_force: f32,
+    pub horde_push_min: f32,
+    pub horde_push_max: f32,
+    pub horde_push_max_speed: f32,
+    pub vehicle_knockback: bool,
+    pub knockback_min_speed: f32,
 }
 
 impl Default for Config {
@@ -158,6 +174,21 @@ impl Default for Config {
             spawn_side_min_deg: 35.0,
             spawn_side_max_deg: 75.0,
             recycle_stuck: 15.0,
+            spawn_animation: true,
+            spawn_anim_time: 2.2,
+            variants: true,
+            weight_common: 55.0,
+            weight_runner: 18.0,
+            weight_tank: 7.0,
+            weight_brute: 10.0,
+            weight_jumper: 10.0,
+            horde_push: true,
+            horde_push_force: 150000.0,
+            horde_push_min: 2.0,
+            horde_push_max: 8.0,
+            horde_push_max_speed: 350.0,
+            vehicle_knockback: true,
+            knockback_min_speed: 300.0,
         }
     }
 }
@@ -265,6 +296,21 @@ impl Config {
                         "spawn_side_min_deg" => num!(c.spawn_side_min_deg, v),
                         "spawn_side_max_deg" => num!(c.spawn_side_max_deg, v),
                         "recycle_stuck" => num!(c.recycle_stuck, v),
+                        "spawn_animation" => c.spawn_animation = parse_bool(v),
+                        "spawn_anim_time" => num!(c.spawn_anim_time, v),
+                        "variants" => c.variants = parse_bool(v),
+                        "weight_common" => num!(c.weight_common, v),
+                        "weight_runner" => num!(c.weight_runner, v),
+                        "weight_tank" => num!(c.weight_tank, v),
+                        "weight_brute" => num!(c.weight_brute, v),
+                        "weight_jumper" => num!(c.weight_jumper, v),
+                        "horde_push" => c.horde_push = parse_bool(v),
+                        "horde_push_force" => num!(c.horde_push_force, v),
+                        "horde_push_min" => num!(c.horde_push_min, v),
+                        "horde_push_max" => num!(c.horde_push_max, v),
+                        "horde_push_max_speed" => num!(c.horde_push_max_speed, v),
+                        "vehicle_knockback" => c.vehicle_knockback = parse_bool(v),
+                        "knockback_min_speed" => num!(c.knockback_min_speed, v),
                         _ => {}
                     }
                 }
@@ -281,6 +327,9 @@ impl Config {
             c.max_alive = 1;
         }
         c.spawn_interval = c.spawn_interval.max(0.2);
+        c.spawn_anim_time = c.spawn_anim_time.clamp(0.5, 8.0);
+        c.horde_push_force = c.horde_push_force.max(0.0);
+        c.horde_push_max = c.horde_push_max.max(1.0);
         if c.speed_multiplier <= 0.0 {
             c.speed_multiplier = 1.0;
         }
