@@ -4,6 +4,15 @@ All notable changes to Zombie AnyMap. The project follows semantic-ish versionin
 (`0.x`: anything may change). Versions before 0.8 were pre-release builds shared privately; they are
 listed here for history.
 
+## [1.0.2]
+
+> Not compiled or field-tested yet.
+
+### Fixed
+- "Watcher" zombies: the claw swing of the rising animation could stay running forever, which keeps the
+  character's movement off. The swing was removed; a swing lasting over 4s now replaces the zombie.
+- A zombie "falling" without moving was never counted as stuck.
+
 ## [1.0.1]
 
 > Not compiled or field-tested yet.

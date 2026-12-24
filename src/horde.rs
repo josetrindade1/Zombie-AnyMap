@@ -229,11 +229,10 @@ pub(crate) unsafe fn on_spawn(st: &mut State, z: &mut Z, loc: FVector, grounded:
 }
 
 /// One frame of the rising animation: slow push, struggle, then a final burst out of the ground.
-unsafe fn emerge(z: &mut Z, players: &[Player], attack_fn: Option<&'static str>, dt: f32) {
+unsafe fn emerge(z: &mut Z, dt: f32) {
     let a = z.ptr as *mut AActor;
     let u = a as *mut UObject;
     let mesh = read_ptr(u, "Mesh");
-    let before = z.emerge_t / z.emerge_dur;
     z.emerge_t += dt;
     let p = (z.emerge_t / z.emerge_dur).min(1.0);
     let Some(zp) = get_actor_location(a) else { return };
@@ -266,12 +265,6 @@ unsafe fn emerge(z: &mut Z, players: &[Player], attack_fn: Option<&'static str>,
         z.fx_t = 0.22;
         let at = FVector { x: ground.x + (rand01() - 0.5) * 90.0, y: ground.y + (rand01() - 0.5) * 90.0, z: ground.z };
         dirt(u, &at, 1.5 + rand01(), false);
-    }
-    // halfway out it claws the air with the game's own swing (only when no player is close)
-    if before < 0.45 && p >= 0.45 && players.iter().all(|pl| dist2(&pl.pos, &zp) > 500.0) {
-        if let Some(f) = attack_fn {
-            let _ = call_bool(u, f);
-        }
     }
 }
 
@@ -427,14 +420,13 @@ unsafe fn knockback(st: &mut State) {
 /// Every frame, before the AI drives the zombies.
 pub(crate) unsafe fn frame(st: &mut State, dt: f32) {
     let c = cfg();
-    let attack_fn = st.attack_fn;
     for z in st.zombies.iter_mut() {
         z.hit_cd = (z.hit_cd - dt).max(0.0);
         if !obj_valid(z.ptr, z.idx) {
             continue;
         }
         if z.emerge_dur > 0.0 {
-            emerge(z, &st.players, attack_fn, dt);
+            emerge(z, dt);
         }
         if z.knock_t > 0.0 {
             z.knock_t = (z.knock_t - dt).max(0.0);
@@ -499,7 +491,7 @@ pub(crate) unsafe fn watchdog(st: &mut State) {
     });
 
     // 2) tracked, but neither moving nor attacking for too long, at any distance
-    if c.observer_timeout <= 0.0 || panel::FROZEN {
+    if panel::FROZEN {
         return;
     }
     let now = st.clock;
@@ -511,10 +503,22 @@ pub(crate) unsafe fn watchdog(st: &mut State) {
         let a = z.ptr as *mut AActor;
         let u = a as *mut UObject;
         let Some(zp) = get_actor_location(a) else { continue };
+        // a swing lasts about 1s; while the game thinks one is running it keeps movement switched off
+        if call_bool(u, "IsPerformingMeleeAction") == Some(true) && z.attack_ok == z.act_ok {
+            z.act_t += 1.0;
+        } else {
+            z.act_t = 0.0;
+            z.act_ok = z.attack_ok;
+        }
+        if z.act_t >= 4.0 && call_bool(u, "IsDead") != Some(true) {
+            ilog!("OBSERVADOR: zumbi #{} preso num golpe que nao termina; removido, volta a nascer", z.id);
+            destroy_actor(&Handle { ptr: z.ptr, idx: z.idx });
+            gone.push(z.ptr);
+            continue;
+        }
         let busy = z.emerge_dur > 0.0
             || z.knock_t > 0.0
             || z.attack_until > now
-            || call_bool(u, "IsPerformingMeleeAction") == Some(true)
             || call_bool(u, "IsDead") == Some(true)
             || is_down(u);
         if busy || dist2(&zp, &z.idle_pos) > 80.0 {
@@ -523,7 +527,7 @@ pub(crate) unsafe fn watchdog(st: &mut State) {
             continue;
         }
         z.idle_t += 1.0;
-        if z.idle_t >= c.observer_timeout {
+        if c.observer_timeout > 0.0 && z.idle_t >= c.observer_timeout {
             let cmc = read_ptr(u, "CharacterMovement");
             let near = st.players.iter().map(|p| dist2(&zp, &p.pos)).fold(f32::MAX, f32::min);
             ilog!(

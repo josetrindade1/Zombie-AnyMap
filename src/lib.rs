@@ -30,7 +30,7 @@ use std::io::Write;
 
 set_module_name!(b"zombie_anymap\0");
 
-const VERSION: &str = "1.0.1";
+const VERSION: &str = "1.0.2";
 const PI: f32 = core::f32::consts::PI;
 
 #[no_mangle]
@@ -38,7 +38,7 @@ extern "C" fn mod_info() -> ModInfo {
     ModInfo {
         name: b"Zombie AnyMap\0".as_ptr(),
         description: b"Zombies on any map: custom AI, vehicles, spawn-ahead, melee combat and waves. Config: zombie_anymap.ini\0".as_ptr(),
-        version: b"1.0.1\0".as_ptr(),
+        version: b"1.0.2\0".as_ptr(),
         game_version: b"1.11.5\0".as_ptr(),
         authors: b"Belgica\0".as_ptr(),
     }
@@ -249,6 +249,8 @@ struct Z {
     knock: (f32, f32),
     hit_cd: f32,
     idle_t: f32,
+    act_t: f32,
+    act_ok: u32,
     idle_pos: FVector,
 }
 
@@ -2145,6 +2147,8 @@ unsafe fn spawn_one(st: &mut State, boss: bool) -> bool {
         knock: (0.0, 0.0),
         hit_cd: 0.0,
         idle_t: 0.0,
+        act_t: 0.0,
+        act_ok: 0,
         idle_pos: FVector::default(),
     };
     if c.walk_speed > 0.0 {
@@ -2769,14 +2773,13 @@ unsafe fn maintenance(st: &mut State) {
             continue;
         }
 
-        // falling / swinging does not count as stuck
+        // swinging does not count as stuck (falling in place does)
         let cmc = read_ptr(u, "CharacterMovement");
-        let falling = !cmc.is_null() && call_bool(cmc, "IsFalling") == Some(true);
         let busy = z.attack_until > now || (z.own && call_bool(u, "IsPerformingMeleeAction") == Some(true));
         let moved = dist2(&zp, &z.last_pos);
-        if d > c.stop_distance * 3.0 && moved < 40.0 && !falling && !busy {
+        if d > c.stop_distance * 3.0 && moved < 40.0 && !busy {
             z.stuck = z.stuck.saturating_add(1);
-        } else if moved >= 40.0 || falling {
+        } else if moved >= 40.0 {
             z.stuck = 0;
         }
         z.last_pos = zp;
