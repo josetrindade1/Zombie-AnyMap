@@ -30,7 +30,7 @@ use std::io::Write;
 
 set_module_name!(b"zombie_anymap\0");
 
-const VERSION: &str = "1.0.2";
+const VERSION: &str = "1.0.3";
 const PI: f32 = core::f32::consts::PI;
 
 #[no_mangle]
@@ -38,7 +38,7 @@ extern "C" fn mod_info() -> ModInfo {
     ModInfo {
         name: b"Zombie AnyMap\0".as_ptr(),
         description: b"Zombies on any map: custom AI, vehicles, spawn-ahead, melee combat and waves. Config: zombie_anymap.ini\0".as_ptr(),
-        version: b"1.0.2\0".as_ptr(),
+        version: b"1.0.3\0".as_ptr(),
         game_version: b"1.11.5\0".as_ptr(),
         authors: b"Belgica\0".as_ptr(),
     }
@@ -1591,20 +1591,36 @@ unsafe fn set_focus(ctrl: *mut UObject, target: *mut AActor) {
 }
 
 /// 0 = failed, 1 = ok, 2 = pending (the game has not switched yet; checked later)
+/// SpawnActor with every byte of the parameters defined.
+///
+/// UE 4.27 keeps two things after `OverrideLevel`: one byte with the collision handling and another with the
+/// bits `bRemoteOwned`, `bNoFail`, `bDeferConstruction`. BrickRust declares only the first (`flags`), so the
+/// second was struct padding with whatever was on the stack: random zombies came out "remotely owned" (no
+/// authority, never move, invisible to clients) or not fully constructed. Zeroed memory fixes both.
+unsafe fn spawn_actor(class: *mut UClass, loc: &FVector, rot: &FRotator, collision: u8) -> *mut AActor {
+    let mut memory = [0u64; 16]; // larger than the struct, 8-byte aligned
+    let params = memory.as_mut_ptr() as *mut FActorSpawnParameters;
+    core::ptr::addr_of_mut!((*params).flags).write(collision);
+    GWorld().SpawnActor(class, loc, rot, params)
+}
+
 unsafe fn swap_controller(z: &mut Z, target: *mut AActor, now: f32) -> u8 {
     let Some(cls) = TOOLS.plain_ai.filter(|h| obj_valid(h.ptr, h.idx)) else { return 0 };
     let a = z.ptr as *mut AActor;
     let old = controller_of(a);
-    let mut params = FActorSpawnParameters::new();
-    params.flags = 1; // AlwaysSpawn
     let loc = FVector::default();
     let rot = FRotator::default();
-    let newc = GWorld().SpawnActor(cls.ptr as *mut UClass, &loc, &rot, &params);
+    let newc = spawn_actor(cls.ptr as *mut UClass, &loc, &rot, 1); // AlwaysSpawn
     if newc.is_null() {
         ilog!("zumbi #{}: nao consegui criar o AIController simples", z.id);
         return 0;
     }
     let nu = newc as *mut UObject;
+    if !has_authority(nu) {
+        ilog!("zumbi #{}: AIController nasceu sem autoridade; descartado", z.id);
+        destroy_actor(&handle_of(nu));
+        return 0;
+    }
     let Some(mut p) = FnCall::new(nu, "Possess") else {
         ilog!("zumbi #{}: AIController sem funcao Possess", z.id);
         destroy_actor(&handle_of(nu));
@@ -2046,11 +2062,15 @@ unsafe fn spawn_one(st: &mut State, boss: bool) -> bool {
     };
     let yaw = (pl.pos.y - loc.y).atan2(pl.pos.x - loc.x).to_degrees();
     let rot = FRotator { pitch: 0.0, yaw, roll: 0.0 };
-    let mut params = FActorSpawnParameters::new();
-    params.flags = 2; // AdjustIfPossibleButAlwaysSpawn
-    let a = GWorld().SpawnActor(class, &loc, &rot, &params);
+    let a = spawn_actor(class, &loc, &rot, 2); // AdjustIfPossibleButAlwaysSpawn
     if a.is_null() {
         dlog!("SpawnActor devolveu null (local bloqueado?)");
+        return false;
+    }
+    // a zombie without authority is a broken one (only the host sees it and it never acts): never keep it
+    if !has_authority(a as *mut UObject) {
+        ilog!("zumbi nasceu sem autoridade; descartado, tento de novo no proximo intervalo");
+        destroy_actor(&handle_of(a as *mut UObject));
         return false;
     }
     let ok = ensure_controller(st, a);

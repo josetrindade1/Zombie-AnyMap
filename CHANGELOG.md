@@ -4,6 +4,15 @@ All notable changes to Zombie AnyMap. The project follows semantic-ish versionin
 (`0.x`: anything may change). Versions before 0.8 were pre-release builds shared privately; they are
 listed here for history.
 
+## [1.0.3]
+
+> Not compiled or field-tested yet.
+
+### Fixed
+- Root cause of the "watcher" zombies: `FActorSpawnParameters` went to the engine with an uninitialised byte
+  (`bRemoteOwned` / `bDeferConstruction`). The parameters are now fully zeroed, and a zombie or controller
+  born without authority is destroyed immediately.
+
 ## [1.0.2]
 
 > Not compiled or field-tested yet.
