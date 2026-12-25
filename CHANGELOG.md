@@ -4,6 +4,58 @@ All notable changes to Zombie AnyMap. The project follows semantic-ish versionin
 (`0.x`: anything may change). Versions before 0.8 were pre-release builds shared privately; they are
 listed here for history.
 
+## [1.1.0]
+
+> Compiled (cross-built with MinGW) and unit-tested on the pure parts; not field-tested in the game.
+
+### Added
+- HUD for every player in multiplayer who has the mod installed. The host sends the data; only the host can
+  configure. Players without the mod are not sent anything.
+- The host chooses whether the minimap, status card and wave announcements are shown.
+- "Padrão" page: what differs from the mod's defaults (click to restore) and the full list of defaults.
+
+### Changed
+- Status card: wave progress, distance to the nearest zombie, boss warning, colored state; placed below the
+  game's help banner (`hud_top`).
+- Minimap: range rings, direction marker, boss marker, danger pulse. Larger wave announcements and countdown.
+
+## [1.0.5]
+
+> Compiled (cross-built with MinGW) and unit-tested on the pure rules; not field-tested in the game.
+
+### Fixed
+- Zombies far from a car being thrown, sometimes repeatedly: the hit test used the vehicle's axis-aligned box
+  plus a large margin. It now uses rays against the vehicle's real shape, with a 2.5 s cooldown.
+- Zombies stopping about 1.6 m away while attacking: they now keep walking in during the swing (`attack_close`),
+  and neighbours no longer push each other back out of reach.
+- Swings that take no health: the mod checks the player's health after each swing and applies the damage
+  if the game did not (`damage_fallback`).
+
+### Added
+- Ragdoll when run over fast, followed by getting up (`ragdoll`, `ragdoll_min_speed`). The get-up is procedural:
+  the game has no such animation. In multiplayer only the host sees the ragdoll.
+- Swings aim at where a moving player will be, and a group no longer swings in perfect sync.
+
+## [1.0.4]
+
+> Compiled (cross-built with MinGW) and unit-tested on the pure geometry; not field-tested in the game.
+
+### Fixed
+- Zombies drawn turned sideways while their actor faced the player: the mod now measures the body direction
+  from the skeleton's bones and rotates the mesh (`face_fix`; manual override `mesh_yaw_fix`).
+- Zombies lingering on a car after the player left it: progress timers, breach and vehicle aim are reset when
+  the goal changes, a car is only broken when the player is next to it, and getting in or out is noticed at once.
+- Cars launched by zombies: zombies let fast vehicles through (the knockback still throws them), character
+  movement no longer pushes physics objects, spawns avoid cars and their path, and shoves are limited by the
+  part's mass and the car's speed (`vehicle_guard`).
+
+### Added
+- Zombies walk around a car that is between them and the player, and aim ahead of a running player (`intercept`).
+- Run-over damage (`runover_damage`), since a zombie no longer collides with a fast car.
+
+### Changed
+- Path rays ignore zombies, alive or dead, so they are no longer treated as walls.
+
 ## [1.0.3]
 
 > Not compiled or field-tested yet.

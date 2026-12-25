@@ -1,5 +1,6 @@
 //! v0.9: spawn animation (rising from the ground), zombie variants and vehicle/zombie physics.
 use super::*;
+use crate::{logic, physics, ragdoll};
 
 pub(crate) struct Variant {
     pub(crate) name: &'static str,
@@ -40,6 +41,7 @@ const DEPTH: f32 = 180.0;
 const HALF_HEIGHT: f32 = 88.0;
 
 static mut FX_DIRT: Option<Handle> = None;
+static mut KNOCK_LOGS: u32 = 0;
 static mut FX_SOUND: Option<Handle> = None;
 static mut TOUGH_INFO: Option<Handle> = None;
 
@@ -121,7 +123,7 @@ unsafe fn paint(mesh: *mut UObject, colors: Option<[[f32; 3]; 2]>) {
     }
 }
 
-unsafe fn set_mesh(mesh: *mut UObject, loc: &FVector, rot: &FVector) {
+pub(crate) unsafe fn set_mesh(mesh: *mut UObject, loc: &FVector, rot: &FVector) {
     if let Some(mut f) = FnCall::new(mesh, "K2_SetRelativeLocation") {
         f.vec("NewLocation", loc);
         f.call();
@@ -196,6 +198,10 @@ pub(crate) unsafe fn on_spawn(st: &mut State, z: &mut Z, loc: FVector, grounded:
         paint(mesh, v.colors);
     }
     st.spawned.push((z.ptr, z.idx));
+    physics::disarm_movement(cmc);
+    if c.mesh_yaw_fix != 0.0 && !mesh.is_null() {
+        physics::rotate_mesh(mesh, c.mesh_yaw_fix);
+    }
     if !cmc.is_null() {
         if v.speed != 1.0 {
             if let Some(s) = read_f32(cmc, "MaxWalkSpeed") {
@@ -344,6 +350,14 @@ unsafe fn horde_push(st: &mut State) {
             continue;
         }
         let o = comp as *mut UObject;
+        let force_cap = if c.vehicle_guard {
+            if call_vec(g.veh as *mut UObject, "GetVelocity").map_or(false, |v| (v.x * v.x + v.y * v.y).sqrt() > c.horde_push_max_speed) {
+                continue;
+            }
+            logic::push_caps(call_f32(o, "GetMass").unwrap_or(0.0)).1
+        } else {
+            f32::MAX
+        };
         // opposite sides cancel each other out; the total is capped
         let mag = (g.dir.0 * g.dir.0 + g.dir.1 * g.dir.1).sqrt();
         if mag < 0.2 {
@@ -356,7 +370,7 @@ unsafe fn horde_push(st: &mut State) {
                 continue;
             }
         }
-        let f = c.horde_push_force * strength;
+        let f = (c.horde_push_force * strength).min(force_cap);
         let at = FVector { x: g.at.x / g.n, y: g.at.y / g.n, z: g.at.z / g.n };
         // AddForce lasts one physics frame, so calling it every tick is frame-rate independent
         force_at(o, "AddForceAtLocation", "Force", &FVector { x: ux * f, y: uy * f, z: 0.0 }, &at);
@@ -364,7 +378,7 @@ unsafe fn horde_push(st: &mut State) {
 }
 
 /// A moving vehicle throws the zombies it touches, and loses a bit of speed doing it.
-unsafe fn knockback(st: &mut State) {
+unsafe fn knockback(st: &mut State, dt: f32) {
     let c = cfg();
     let mut list: Vec<(usize, i32)> = st.vehicles.iter().map(|v| (v.ptr, v.idx)).collect();
     for p in st.players.iter().filter(|p| p.veh) {
@@ -382,36 +396,69 @@ unsafe fn knockback(st: &mut State) {
             continue;
         }
         let Some((o, e)) = actor_bounds(veh) else { continue };
+        // cheap first test; the rays below decide
+        let reach = 50.0 + speed * dt.min(0.05) * 1.5;
         for z in st.zombies.iter_mut() {
-            if z.hit_cd > 0.0 || z.emerge_dur > 0.0 || !obj_valid(z.ptr, z.idx) {
+            if z.hit_cd > 0.0 || z.x.rag.is_some() || !obj_valid(z.ptr, z.idx) {
                 continue;
             }
             let a = z.ptr as *mut AActor;
+            let u = a as *mut UObject;
             let Some(zp) = get_actor_location(a) else { continue };
             let (dx, dy) = (zp.x - o.x, zp.y - o.y);
-            if dx.abs() > e.x + 45.0 || dy.abs() > e.y + 45.0 || (zp.z - o.z).abs() > e.z + 100.0 || vel.x * dx + vel.y * dy <= 0.0 {
+            if dx.abs() > e.x + reach || dy.abs() > e.y + reach || (zp.z - o.z).abs() > e.z + 100.0 {
                 continue;
+            }
+            let scale = VARIANTS[z.variant].scale;
+            let touching = if TOOLS.trace_ok {
+                physics::car_reaches(u, &zp, veh, &vel, speed, dt, scale)
+            } else {
+                dx.abs() <= e.x + 40.0 && dy.abs() <= e.y + 40.0 && vel.x * dx + vel.y * dy > 0.0
+            };
+            if !touching {
+                continue;
+            }
+            if z.emerge_dur > 0.0 {
+                // hit while still coming out of the ground: finish the animation right away
+                z.emerge_t = z.emerge_dur;
+                emerge(z, 0.0);
             }
             let heavy = VARIANTS[z.variant].push;
             let keep = 1.0 / heavy.max(0.7).sqrt();
-            let launch = FVector { x: vel.x * keep, y: vel.y * keep, z: (220.0 + speed * 0.2).min(700.0) * keep };
-            z.hit_cd = 1.0;
-            z.knock_t = 1.2;
-            z.knock = (launch.x, launch.y);
-            if z.kin {
-                z.vz = launch.z;
-                z.grounded = false;
-            } else if let Some(mut f) = FnCall::new(a as *mut UObject, "LaunchCharacter") {
-                f.vec("LaunchVelocity", &launch);
-                f.u8_("bXYOverride", 1);
-                f.u8_("bZOverride", 1);
-                f.call();
+            let out = (2200.0 / speed).min(1.0) * keep;
+            let launch = FVector { x: vel.x * out, y: vel.y * out, z: (180.0 + speed * 0.2).min(650.0) * keep };
+            z.hit_cd = 2.5;
+            let down = c.ragdoll && !z.kin && speed >= c.ragdoll_min_speed && ragdoll::knock_down(z, &launch);
+            if !down {
+                z.knock_t = 0.9;
+                z.knock = (launch.x, launch.y);
+                if z.kin {
+                    z.vz = launch.z;
+                    z.grounded = false;
+                } else if let Some(mut f) = FnCall::new(u, "LaunchCharacter") {
+                    f.vec("LaunchVelocity", &launch);
+                    f.u8_("bXYOverride", 1);
+                    f.u8_("bZOverride", 1);
+                    f.call();
+                }
             }
-            // counter-impulse: hitting a horde slows the vehicle down
+            if KNOCK_LOGS < 30 {
+                KNOCK_LOGS += 1;
+                ilog!("ATROPELADO zumbi #{}: velocidade do veiculo={:.0} ragdoll={}", z.id, speed, down);
+            }
+            // the car loses a little speed: a velocity change through its centre of mass (no spin, no flip)
             let body = vehicle_body(veh, 0);
             if body != 0 {
-                let m = 80.0 * heavy * 0.5;
-                force_at(body as *mut UObject, "AddImpulseAtLocation", "Impulse", &FVector { x: -vel.x * m, y: -vel.y * m, z: 0.0 }, &zp);
+                let dv = (speed * 0.01 * heavy).min(60.0) / speed;
+                if let Some(mut f) = FnCall::new(body as *mut UObject, "AddImpulse") {
+                    f.vec("Impulse", &FVector { x: -vel.x * dv, y: -vel.y * dv, z: 0.0 });
+                    f.u8_("bVelChange", 1);
+                    f.call();
+                }
+            }
+            // the capsule no longer blocks the car, so the run-over damage comes from here
+            if c.vehicle_guard && c.runover_damage > 0.0 && speed >= 900.0 {
+                apply_damage(a, veh as *mut AActor, c.runover_damage * ((speed - 600.0) / 900.0).min(1.0) / heavy.max(1.0));
             }
         }
     }
@@ -428,6 +475,10 @@ pub(crate) unsafe fn frame(st: &mut State, dt: f32) {
         if z.emerge_dur > 0.0 {
             emerge(z, dt);
         }
+        if z.x.rag.is_some() {
+            ragdoll::update(z, dt);
+            continue;
+        }
         if z.knock_t > 0.0 {
             z.knock_t = (z.knock_t - dt).max(0.0);
             if z.kin {
@@ -440,7 +491,7 @@ pub(crate) unsafe fn frame(st: &mut State, dt: f32) {
         }
     }
     if c.vehicle_knockback {
-        knockback(st);
+        knockback(st, dt);
     }
     if c.horde_push {
         horde_push(st);

@@ -148,3 +148,9 @@ Issues and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 - Zombie AnyMap is released under the **[MIT License](LICENSE)**.
 - Built on **BrickRust / BrickWorks** by [KoT3isGood](https://github.com/KoT3isGood/brickrust) (MIT) — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - *Brick Rigs* belongs to its developers. This project is an unofficial, fan-made mod and is **not affiliated with or endorsed by them**. Use it at your own risk.
+
+## HUD in multiplayer (1.1.0)
+
+- Every player who wants the HUD installs the mod (same `install.bat`, same version as the host).
+- Only the host configures it, including whether the minimap, status card and announcements are shown.
+- Players without the mod play as usual and are not sent anything.

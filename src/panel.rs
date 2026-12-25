@@ -1,14 +1,15 @@
 //! In-game panel and status overlay (BrickHud). The HUD draws on the game thread, outside `update`,
 //! so it only queues commands; `run_commands` executes them on the next tick.
 use super::*;
+use crate::{hud, net, wire};
 use brickhud::prelude::*;
 
 pub(crate) static mut IS_HOST: Option<bool> = None;
 pub(crate) static mut PAUSED: bool = false;
 pub(crate) static mut FROZEN: bool = false;
 static mut CMDS: Vec<Cmd> = Vec::new();
-/// zombie offsets from the local player (world x, y in cm) and variant
-static mut RADAR: Vec<(f32, f32, usize)> = Vec::new();
+/// zombie offsets from the local player (metres) and kind
+static mut RADAR: Vec<(i16, i16, u8)> = Vec::new();
 static mut LAST_MELEE: f32 = 1.0;
 
 #[derive(Clone, Copy)]
@@ -126,14 +127,55 @@ pub(crate) unsafe fn run_commands(st: &mut State) {
     }
 }
 
-pub(crate) unsafe fn update_radar(st: &State, me: FVector) {
-    RADAR.clear();
+/// The zombies around `me`, nearest first, as the minimap needs them.
+pub(crate) unsafe fn blips(st: &State, me: FVector) -> Vec<(i16, i16, u8)> {
+    let mut all: Vec<(f32, (i16, i16, u8))> = Vec::new();
     for z in st.zombies.iter() {
         if obj_valid(z.ptr, z.idx) {
             if let Some(p) = get_actor_location(z.ptr as *mut AActor) {
-                RADAR.push((p.x - me.x, p.y - me.y, z.variant));
+                let (dx, dy) = ((p.x - me.x) / 100.0, (p.y - me.y) / 100.0);
+                let kind = z.variant as u8 | if z.boss { wire::BOSS } else { 0 };
+                all.push((dx * dx + dy * dy, (dx.round() as i16, dy.round() as i16, kind)));
             }
         }
+    }
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    all.into_iter().take(wire::MAX_BLIPS).map(|x| x.1).collect()
+}
+
+pub(crate) unsafe fn update_radar(st: &State, me: FVector) {
+    RADAR = blips(st, me);
+}
+
+/// The HUD data as it is now, with the host's choices of what to show.
+pub(crate) unsafe fn hud_state(st: &State, blips: Vec<(i16, i16, u8)>) -> wire::HudState {
+    let c = cfg();
+    let (phase, secs) = match st.phase {
+        Phase::Delay => (wire::DELAY, c.start_delay - st.clock),
+        Phase::Pause => (wire::PAUSE, st.phase_timer),
+        Phase::Active => (wire::ACTIVE, 0.0),
+    };
+    let mut flags = 0;
+    for (on, bit) in [(c.hud_status, wire::SHOW_STATUS), (c.hud_radar, wire::SHOW_RADAR), (c.hud_banner, wire::SHOW_BANNER), (PAUSED, wire::STOPPED)] {
+        if on {
+            flags |= bit;
+        }
+    }
+    let boss = c.boss_every_waves > 0 && st.wave > 0 && st.wave % c.boss_every_waves == 0;
+    let total = if c.wave_mode && st.wave > 0 { c.wave_start + c.wave_growth * (st.wave - 1) + boss as u32 } else { 0 };
+    let left = st.zombies.len() as u32 + st.to_spawn + st.boss_pending as u32;
+    wire::HudState {
+        wave: st.wave,
+        alive: st.zombies.len() as u32,
+        left,
+        kills: st.killed_total,
+        total: if total > 0 { total.max(left) } else { 0 },
+        phase,
+        secs: secs.max(0.0).ceil() as u32,
+        flags,
+        range_m: (c.hud_radar_range / 100.0).max(5.0) as u32,
+        top: c.hud_top.max(0.0) as u32,
+        blips,
     }
 }
 
@@ -146,17 +188,14 @@ pub(crate) struct Panel {
     wave_pick: u32,
     spawn_variant: usize,
     spawn_count: u32,
-    show_status: bool,
-    show_radar: bool,
-    show_banner: bool,
-    radar_range: f32,
-    seen_wave: u32,
-    banner_t: f32,
+    anim: hud::Anim,
+    /// "restore everything" needs a second click
+    confirm_reset: bool,
 }
 
 impl Panel {
     fn new() -> Panel {
-        Panel { page: 0, wave_pick: 5, spawn_variant: 0, spawn_count: 1, show_status: true, show_radar: true, show_banner: true, radar_range: 5000.0, seen_wave: 0, banner_t: 0.0 }
+        Panel { page: 0, wave_pick: 5, spawn_variant: 0, spawn_count: 1, anim: Default::default(), confirm_reset: false }
     }
 
     fn game(&mut self, ui: &mut Ui, cx: &mut HudContext, c: &mut Config) {
@@ -218,6 +257,16 @@ impl Panel {
             });
         });
         ui.section("Dificuldade pronta", |ui| {
+            if ui.button_wide("Padrão do mod", ButtonStyle::Accent) {
+                let d = Config::default();
+                c.wave_start = d.wave_start;
+                c.wave_growth = d.wave_growth;
+                c.max_alive = d.max_alive;
+                c.spawn_interval = d.spawn_interval;
+                c.zombie_damage_mult = d.zombie_damage_mult;
+                c.horde_push_force = d.horde_push_force;
+                cx.say("Dificuldade: padrão do mod");
+            }
             let presets: [(&str, u32, u32, usize, f32, f32, f32); 4] = [
                 // name, first wave, growth, max alive, interval, damage, horde force
                 ("Fácil", 4, 2, 8, 4.0, 0.6, 100000.0),
@@ -306,6 +355,14 @@ impl Panel {
             ui.toggle("Exigir linha de visão", &mut c.attack_los);
         });
         ui.section("Veículos", |ui| {
+            ui.toggle("Proteger veículos (não voam)", &mut c.vehicle_guard);
+            ui.slider("Dano de atropelamento", &mut c.runover_damage, &SliderCfg::new(0.0, 2.0).step(0.1).decimals(1).suffix("x"));
+            ui.toggle("Corrigir lado do corpo", &mut c.face_fix);
+            ui.toggle("Cortar caminho", &mut c.intercept);
+            ui.toggle("Ragdoll ao ser atropelado", &mut c.ragdoll);
+            ui.slider("Velocidade para cair", &mut c.ragdoll_min_speed, &SliderCfg::new(300.0, 2000.0).step(50.0).decimals(0).suffix(""));
+            ui.slider("Chegar até (atacando)", &mut c.attack_close, &SliderCfg::new(60.0, 200.0).step(5.0).decimals(0).suffix(""));
+            ui.toggle("Garantir dano do golpe", &mut c.damage_fallback);
             ui.toggle("Atacar veículos", &mut c.vehicle_attack);
             ui.slider("Dano em veículo", &mut c.vehicle_damage_mult, &SliderCfg::new(0.0, 10.0).step(0.1).decimals(1).suffix("x"));
             ui.slider("Alcance no veículo", &mut c.vehicle_reach, &SliderCfg::new(40.0, 500.0).step(10.0).decimals(0).suffix(""));
@@ -356,6 +413,87 @@ impl Panel {
     }
 }
 
+/// Settings shown on the "Padrão" page: ini key and name.
+const NAMED: [(&str, &str); 34] = [
+    ("wave_start", "Zumbis na onda 1"),
+    ("wave_growth", "A mais por onda"),
+    ("wave_pause", "Pausa entre ondas (s)"),
+    ("max_alive", "Máximo vivos"),
+    ("spawn_interval", "Intervalo de nascimento (s)"),
+    ("min_radius", "Distância mínima"),
+    ("max_radius", "Distância máxima"),
+    ("boss_every_waves", "Chefe a cada N ondas"),
+    ("variants", "Variantes"),
+    ("walk_speed", "Velocidade andando"),
+    ("speed_variation", "Variação de velocidade"),
+    ("zombie_damage_mult", "Dano do zumbi (x)"),
+    ("attack_range", "Alcance do golpe"),
+    ("attack_close", "Chegar até"),
+    ("attack_interval", "Intervalo do golpe (s)"),
+    ("damage_fallback", "Garantir dano"),
+    ("vehicle_attack", "Atacar veículos"),
+    ("vehicle_damage_mult", "Dano em veículo (x)"),
+    ("vehicle_guard", "Proteger veículos"),
+    ("ragdoll", "Ragdoll"),
+    ("ragdoll_min_speed", "Velocidade para cair"),
+    ("runover_damage", "Dano de atropelamento"),
+    ("vehicle_knockback", "Atropelar arremessa"),
+    ("horde_push", "Empurrão em horda"),
+    ("horde_push_force", "Força por zumbi"),
+    ("separation_radius", "Separação entre zumbis"),
+    ("flank_amount", "Cercar o jogador"),
+    ("intercept", "Cortar caminho"),
+    ("face_fix", "Corrigir lado do corpo"),
+    ("hud_status", "Cartão de status"),
+    ("hud_radar", "Minimapa"),
+    ("hud_radar_range", "Alcance do minimapa (cm)"),
+    ("hud_banner", "Aviso de onda"),
+    ("hud_top", "Cartão: distância do topo"),
+];
+
+/// Value of a setting as a person reads it.
+fn shown(key: &str, value: &str) -> String {
+    const SWITCHES: [&str; 11] = ["variants", "damage_fallback", "vehicle_attack", "vehicle_guard", "ragdoll", "vehicle_knockback", "horde_push", "intercept", "face_fix", "hud_status", "hud_radar"];
+    if SWITCHES.contains(&key) || key == "hud_banner" {
+        return if value == "1" { "ligado" } else { "desligado" }.to_string();
+    }
+    value.to_string()
+}
+
+impl Panel {
+    fn defaults(&mut self, ui: &mut Ui, cx: &mut HudContext, c: &mut Config) {
+        let d = Config::default();
+        let changed: Vec<&str> = config::KEYS.iter().copied().filter(|k| *k != "zombie_class" && c.get(k) != d.get(k)).collect();
+        ui.section("Diferente do padrão (clique para voltar)", |ui| {
+            if changed.is_empty() {
+                ui.note("Tudo está no padrão do mod.");
+            }
+            for k in changed.iter() {
+                let name = NAMED.iter().find(|(key, _)| key == k).map_or(*k, |x| x.1);
+                let text = format!("{} > {}", shown(k, &c.get(k)), shown(k, &d.get(k)));
+                if ui.button(name, &text) {
+                    c.set(k, &d.get(k));
+                }
+            }
+            if !changed.is_empty() {
+                let text = if self.confirm_reset { "Clique de novo para confirmar" } else { "Restaurar tudo para o padrão" };
+                if ui.button_wide(text, ButtonStyle::Danger) {
+                    if self.confirm_reset {
+                        *c = Config { zombie_class: c.zombie_class.clone(), ..Config::default() };
+                        cx.say("Padrão do mod restaurado");
+                    }
+                    self.confirm_reset = !self.confirm_reset;
+                }
+            }
+        });
+        ui.section("Padrão do mod", |ui| {
+            for (k, name) in NAMED {
+                ui.info(name, &shown(k, &d.get(k)));
+            }
+        });
+    }
+}
+
 impl HudApp for Panel {
     fn scope(&self) -> Scope {
         Scope::InGame
@@ -370,92 +508,65 @@ impl HudApp for Panel {
         let Some(c) = (unsafe { CFG.as_mut() }) else { return };
         ui.title("Zombie AnyMap");
         ui.space(ui.theme.gap);
-        ui.picker("Página", &mut self.page, &["Jogo", "Ondas", "Zumbis", "Combate", "IA", "Tela"]);
+        // players who joined someone else's game only get information
+        if unsafe { IS_HOST } == Some(false) {
+            let remote = unsafe { net::remote() };
+            ui.section("Multiplayer", |ui| {
+                ui.info("Você", "Convidado");
+                match &remote {
+                    Some(s) => {
+                        ui.info("Host", "Conectado");
+                        ui.info("Onda", &s.wave.to_string());
+                        ui.info("Restam", &s.left.to_string());
+                        ui.info("Abates da equipe", &s.kills.to_string());
+                    }
+                    None => ui.info("Host", "Sem resposta"),
+                }
+                ui.note("Só o host configura o mod. O que aparece na sua tela também é escolha dele.");
+            });
+            return;
+        }
+        ui.picker("Página", &mut self.page, &["Jogo", "Ondas", "Zumbis", "Combate", "IA", "Tela", "Padrão"]);
+        if self.page != 6 {
+            self.confirm_reset = false;
+        }
         match self.page {
             0 => self.game(ui, cx, c),
             1 => self.waves(ui, c),
             2 => self.zombies(ui, c),
             3 => self.fight(ui, c),
             4 => self.brain(ui, c),
-            _ => {
-                ui.section("Na tela", |ui| {
-                    ui.toggle("Cartão de status", &mut self.show_status);
-                    ui.toggle("Radar de zumbis", &mut self.show_radar);
-                    ui.slider("Alcance do radar", &mut self.radar_range, &SliderCfg::new(1000.0, 20000.0).step(500.0));
-                    ui.toggle("Aviso de onda nova", &mut self.show_banner);
+            5 => {
+                ui.section("Na tela de todos os jogadores", |ui| {
+                    ui.toggle("Cartão de status", &mut c.hud_status);
+                    ui.toggle("Minimapa (radar)", &mut c.hud_radar);
+                    ui.slider("Alcance do minimapa (cm)", &mut c.hud_radar_range, &SliderCfg::new(1000.0, 20000.0).step(500.0).decimals(0));
+                    ui.toggle("Aviso de onda", &mut c.hud_banner);
+                    ui.slider("Cartão: distância do topo", &mut c.hud_top, &SliderCfg::new(0.0, 400.0).step(4.0).decimals(0));
                 });
                 settings_ui::appearance_fonts(ui, cx.cfg, &cx.info.fonts);
                 settings_ui::behavior(ui, cx.cfg);
             }
+            _ => self.defaults(ui, cx, c),
         }
         c.sanitize();
     }
 
     fn overlay(&mut self, ui: &mut Ui, cx: &mut HudContext) {
-        let (host, st) = unsafe { (IS_HOST, STATE.as_ref()) };
-        let Some(st) = st else { return };
-        if host != Some(true) || !cfg().enabled {
-            return;
-        }
-        let (vw, vh) = cx.info.virtual_size();
-        let white = ui.theme.text;
-        if st.wave != self.seen_wave {
-            self.seen_wave = st.wave;
-            self.banner_t = if st.wave > 0 { 4.0 } else { 0.0 };
-        }
-        self.banner_t = (self.banner_t - cx.info.dt).max(0.0);
-        if self.show_banner && self.banner_t > 0.0 {
-            let title = format!("ONDA {}", st.wave);
-            ui.tag(Vec2::new(vw * 0.5 - 45.0, vh * 0.18), &title);
-        }
-        if self.show_status {
-            let status = if unsafe { PAUSED } {
-                "pausado".to_string()
-            } else {
-                match st.phase {
-                    Phase::Delay => format!("começa em {:.0} s", (cfg().start_delay - st.clock).max(0.0)),
-                    Phase::Pause => format!("próxima em {:.0} s", st.phase_timer.max(0.0)),
-                    Phase::Active => "em andamento".to_string(),
-                }
-            };
-            ui.card_icon(Icon::Shield);
-            ui.card("Zumbis", 270.0, Corner::TopRight, 24.0, Vec2::new(vw, vh), |ui| {
-                ui.stat("Onda", &st.wave.to_string(), white);
-                ui.stat("Vivos", &st.zombies.len().to_string(), white);
-                ui.stat("Faltam", &(st.zombies.len() + st.to_spawn as usize).to_string(), white);
-                ui.stat("Mortos", &st.killed_total.to_string(), white);
-                ui.stat("Estado", &status, white);
-            });
-        }
-        if self.show_radar {
-            if let Some(g) = cx.info.game {
-                // up on the radar = where the camera looks
-                let (sin, cos) = g.heading_deg.to_radians().sin_cos();
-                let range = self.radar_range.max(500.0);
-                ui.card("Radar", 220.0, Corner::BottomLeft, 24.0, Vec2::new(vw, vh), |ui| {
-                    ui.custom(196.0, |p, r| {
-                        let (cx0, cy0, half) = (r.x + r.w * 0.5, r.y + r.h * 0.5, 90.0);
-                        p.round(Rect::new(cx0 - half, cy0 - half, half * 2.0, half * 2.0), half, Color::hex(0x1C1E22));
-                        p.round(Rect::new(cx0 - 4.0, cy0 - 4.0, 8.0, 8.0), 4.0, Color::hex(0xEDEDED));
-                        for (x, y, v) in unsafe { RADAR.iter() } {
-                            let forward = x * cos + y * sin;
-                            let right = y * cos - x * sin;
-                            let d = (forward * forward + right * right).sqrt();
-                            let k = (half - 6.0) / range * if d > range { range / d } else { 1.0 };
-                            let color = match *v {
-                                1 => 0xE8362B,
-                                2 => 0x3D6BFF,
-                                3 => 0xF08A24,
-                                4 => 0xB04BE8,
-                                _ => 0x6CCB7E,
-                            };
-                            let s = if *v == 2 { 11.0 } else { 7.0 };
-                            p.round(Rect::new(cx0 + right * k - s * 0.5, cy0 - forward * k - s * 0.5, s, s), s * 0.5, Color::hex(color));
-                        }
-                    });
-                });
+        let state = unsafe {
+            match IS_HOST {
+                Some(true) if cfg().enabled => STATE.as_ref().map(|st| hud_state(st, RADAR.clone())),
+                Some(false) => net::remote(),
+                _ => None,
             }
-        }
+        };
+        let Some(state) = state else { return };
+        let heading = cx.info.game.map(|g| g.heading_deg);
+        hud::draw(&mut self.anim, ui, cx.info.dt, cx.info.virtual_size(), heading, &state);
+    }
+
+    fn preset_bar(&self) -> bool {
+        unsafe { IS_HOST != Some(false) }
     }
 
     // the panel's own file is zombie_anymap.ini itself
@@ -465,10 +576,6 @@ impl HudApp for Panel {
                 ini.set(k, &c.get(k));
             }
         }
-        ini.set("hud_status", if self.show_status { "1" } else { "0" });
-        ini.set("hud_radar", if self.show_radar { "1" } else { "0" });
-        ini.set("hud_banner", if self.show_banner { "1" } else { "0" });
-        ini.set_f32("hud_radar_range", self.radar_range);
     }
 
     fn read_settings(&mut self, ini: &Ini) {
@@ -480,16 +587,12 @@ impl HudApp for Panel {
             }
             c.sanitize();
         }
-        self.show_status = ini.get_bool("hud_status", self.show_status);
-        self.show_radar = ini.get_bool("hud_radar", self.show_radar);
-        self.show_banner = ini.get_bool("hud_banner", self.show_banner);
-        self.radar_range = ini.get_f32("hud_radar_range", self.radar_range);
     }
 
     fn reset_settings(&mut self) {
         if let Some(c) = unsafe { CFG.as_mut() } {
             *c = Config { zombie_class: c.zombie_class.clone(), ..Config::default() };
         }
-        *self = Panel::new();
+        *self = Panel { page: self.page, ..Panel::new() };
     }
 }

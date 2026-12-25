@@ -64,3 +64,9 @@ Detalhes em [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 ## Licença e créditos
 
 [MIT](LICENSE). Feito sobre o **BrickRust / BrickWorks** de [KoT3isGood](https://github.com/KoT3isGood/brickrust) (MIT) — veja [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). *Brick Rigs* pertence aos seus desenvolvedores; este é um mod de fã, **não afiliado nem endorsado por eles**. Use por sua conta e risco.
+
+## HUD no multiplayer (1.1.0)
+
+- Cada jogador que quiser ver o HUD precisa instalar o mod (o mesmo `install.bat`, mesma versão do host).
+- Só o host configura, inclusive se o minimapa, o cartão e os avisos aparecem para todos.
+- Quem não tem o mod joga normalmente e não recebe nada.

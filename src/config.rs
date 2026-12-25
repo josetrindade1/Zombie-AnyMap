@@ -97,6 +97,23 @@ pub struct Config {
     pub vehicle_knockback: bool,
     pub knockback_min_speed: f32,
     pub observer_timeout: f32,
+    // --- 1.0.4 ---
+    pub face_fix: bool,
+    pub mesh_yaw_fix: f32,
+    pub vehicle_guard: bool,
+    pub runover_damage: f32,
+    pub intercept: bool,
+    // --- 1.0.5 ---
+    pub ragdoll: bool,
+    pub ragdoll_min_speed: f32,
+    pub attack_close: f32,
+    pub damage_fallback: bool,
+    // --- 1.1.0: HUD, chosen by the host for every player ---
+    pub hud_status: bool,
+    pub hud_radar: bool,
+    pub hud_banner: bool,
+    pub hud_radar_range: f32,
+    pub hud_top: f32,
 }
 
 impl Default for Config {
@@ -191,6 +208,20 @@ impl Default for Config {
             vehicle_knockback: true,
             knockback_min_speed: 300.0,
             observer_timeout: 10.0,
+            face_fix: true,
+            mesh_yaw_fix: 0.0,
+            vehicle_guard: true,
+            runover_damage: 1.0,
+            intercept: true,
+            ragdoll: true,
+            ragdoll_min_speed: 700.0,
+            attack_close: 90.0,
+            damage_fallback: true,
+            hud_status: true,
+            hud_radar: true,
+            hud_banner: true,
+            hud_radar_range: 5000.0,
+            hud_top: 72.0,
         }
     }
 }
@@ -326,6 +357,20 @@ impl Config {
             "vehicle_knockback" => self.vehicle_knockback = parse_bool(v),
             "knockback_min_speed" => num!(self.knockback_min_speed, v),
             "observer_timeout" => num!(self.observer_timeout, v),
+            "face_fix" => self.face_fix = parse_bool(v),
+            "mesh_yaw_fix" => num!(self.mesh_yaw_fix, v),
+            "vehicle_guard" => self.vehicle_guard = parse_bool(v),
+            "runover_damage" => num!(self.runover_damage, v),
+            "intercept" => self.intercept = parse_bool(v),
+            "ragdoll" => self.ragdoll = parse_bool(v),
+            "ragdoll_min_speed" => num!(self.ragdoll_min_speed, v),
+            "attack_close" => num!(self.attack_close, v),
+            "damage_fallback" => self.damage_fallback = parse_bool(v),
+            "hud_status" => self.hud_status = parse_bool(v),
+            "hud_radar" => self.hud_radar = parse_bool(v),
+            "hud_banner" => self.hud_banner = parse_bool(v),
+            "hud_radar_range" => num!(self.hud_radar_range, v),
+            "hud_top" => num!(self.hud_top, v),
             _ => {}
         }
     }
@@ -421,6 +466,20 @@ impl Config {
             "vehicle_knockback" => if self.vehicle_knockback { "1".to_string() } else { "0".to_string() },
             "knockback_min_speed" => self.knockback_min_speed.to_string(),
             "observer_timeout" => self.observer_timeout.to_string(),
+            "face_fix" => if self.face_fix { "1".to_string() } else { "0".to_string() },
+            "mesh_yaw_fix" => self.mesh_yaw_fix.to_string(),
+            "vehicle_guard" => if self.vehicle_guard { "1".to_string() } else { "0".to_string() },
+            "runover_damage" => self.runover_damage.to_string(),
+            "intercept" => if self.intercept { "1".to_string() } else { "0".to_string() },
+            "ragdoll" => if self.ragdoll { "1".to_string() } else { "0".to_string() },
+            "ragdoll_min_speed" => self.ragdoll_min_speed.to_string(),
+            "attack_close" => self.attack_close.to_string(),
+            "damage_fallback" => if self.damage_fallback { "1".to_string() } else { "0".to_string() },
+            "hud_status" => if self.hud_status { "1".to_string() } else { "0".to_string() },
+            "hud_radar" => if self.hud_radar { "1".to_string() } else { "0".to_string() },
+            "hud_banner" => if self.hud_banner { "1".to_string() } else { "0".to_string() },
+            "hud_radar_range" => self.hud_radar_range.to_string(),
+            "hud_top" => self.hud_top.to_string(),
             _ => String::new(),
         }
     }
@@ -449,4 +508,4 @@ impl Config {
     }
 }
 
-pub const KEYS: [&str; 89] = ["enabled", "debug_log", "dump_classes", "debug_dump", "zombie_class", "start_delay", "max_alive", "spawn_interval", "min_radius", "max_radius", "spawn_z_offset", "despawn_distance", "zombie_lifetime", "wave_mode", "wave_start", "wave_growth", "wave_pause", "speed_multiplier", "chase_mode", "stop_distance", "chase_scale", "fix_controller", "jump_when_stuck", "require_authority", "zombie_speed", "kinematic_jump", "gravity", "boss_every_waves", "ai_takeover", "swap_controller", "takeover_immediate", "attack_function", "attack_range", "attack_interval", "attack_face_angle", "attack_height", "attack_los", "own_damage", "zombie_damage_mult", "jump_min_distance", "turn_speed", "face_range", "corpse_lifetime", "smart_steering", "separation_radius", "flank_amount", "target_hysteresis", "obstacle_avoid", "cliff_avoid", "trace_length", "trace_hz", "trace_channel", "ground_spawn", "walk_speed", "speed_variation", "revive_cmc", "diag_snapshots", "player_log", "perf_log", "face_control", "vehicle_attack", "vehicle_breach_after", "vehicle_damage_mult", "vehicle_push", "vehicle_push_impulse", "vehicle_reach", "spawn_ahead", "spawn_ahead_all", "spawn_ahead_min_speed", "spawn_lead_time", "spawn_side_min_deg", "spawn_side_max_deg", "recycle_stuck", "spawn_animation", "spawn_anim_time", "variants", "weight_common", "weight_runner", "weight_tank", "weight_brute", "weight_jumper", "horde_push", "horde_push_force", "horde_push_min", "horde_push_max", "horde_push_max_speed", "vehicle_knockback", "knockback_min_speed", "observer_timeout"];
+pub const KEYS: [&str; 103] = ["enabled", "debug_log", "dump_classes", "debug_dump", "zombie_class", "start_delay", "max_alive", "spawn_interval", "min_radius", "max_radius", "spawn_z_offset", "despawn_distance", "zombie_lifetime", "wave_mode", "wave_start", "wave_growth", "wave_pause", "speed_multiplier", "chase_mode", "stop_distance", "chase_scale", "fix_controller", "jump_when_stuck", "require_authority", "zombie_speed", "kinematic_jump", "gravity", "boss_every_waves", "ai_takeover", "swap_controller", "takeover_immediate", "attack_function", "attack_range", "attack_interval", "attack_face_angle", "attack_height", "attack_los", "own_damage", "zombie_damage_mult", "jump_min_distance", "turn_speed", "face_range", "corpse_lifetime", "smart_steering", "separation_radius", "flank_amount", "target_hysteresis", "obstacle_avoid", "cliff_avoid", "trace_length", "trace_hz", "trace_channel", "ground_spawn", "walk_speed", "speed_variation", "revive_cmc", "diag_snapshots", "player_log", "perf_log", "face_control", "vehicle_attack", "vehicle_breach_after", "vehicle_damage_mult", "vehicle_push", "vehicle_push_impulse", "vehicle_reach", "spawn_ahead", "spawn_ahead_all", "spawn_ahead_min_speed", "spawn_lead_time", "spawn_side_min_deg", "spawn_side_max_deg", "recycle_stuck", "spawn_animation", "spawn_anim_time", "variants", "weight_common", "weight_runner", "weight_tank", "weight_brute", "weight_jumper", "horde_push", "horde_push_force", "horde_push_min", "horde_push_max", "horde_push_max_speed", "vehicle_knockback", "knockback_min_speed", "observer_timeout", "face_fix", "mesh_yaw_fix", "vehicle_guard", "runover_damage", "intercept", "ragdoll", "ragdoll_min_speed", "attack_close", "damage_fallback", "hud_status", "hud_radar", "hud_banner", "hud_radar_range", "hud_top"];

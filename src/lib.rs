@@ -12,6 +12,8 @@
 #![allow(static_mut_refs, non_snake_case, non_upper_case_globals, clippy::missing_safety_doc)]
 
 mod config;
+mod logic;
+mod wire;
 
 use brickrust::ue::coreuobject::*;
 use brickrust::ue::fmath::{FRotator, FVector};
@@ -30,7 +32,7 @@ use std::io::Write;
 
 set_module_name!(b"zombie_anymap\0");
 
-const VERSION: &str = "1.0.3";
+const VERSION: &str = "1.1.0";
 const PI: f32 = core::f32::consts::PI;
 
 #[no_mangle]
@@ -38,7 +40,7 @@ extern "C" fn mod_info() -> ModInfo {
     ModInfo {
         name: b"Zombie AnyMap\0".as_ptr(),
         description: b"Zombies on any map: custom AI, vehicles, spawn-ahead, melee combat and waves. Config: zombie_anymap.ini\0".as_ptr(),
-        version: b"1.0.3\0".as_ptr(),
+        version: b"1.1.0\0".as_ptr(),
         game_version: b"1.11.5\0".as_ptr(),
         authors: b"Belgica\0".as_ptr(),
     }
@@ -51,6 +53,7 @@ extern "C" fn mod_info() -> ModInfo {
 static mut CFG: Option<Config> = None;
 static mut STATE: Option<State> = None;
 static mut TICK_HOOKS: Vec<(usize, usize)> = Vec::new(); // (new vtable, original Tick)
+static mut EVENT_HOOKS: Vec<(usize, usize)> = Vec::new();
 static mut RNG: u64 = 0x9E3779B97F4A7C15;
 static mut LOGFILE: Option<std::fs::File> = None;
 static mut T0: Option<std::time::Instant> = None;
@@ -89,7 +92,11 @@ macro_rules! dlog {
 }
 
 mod horde;
+mod hud;
+mod net;
 mod panel;
+mod physics;
+mod ragdoll;
 
 /// Reads an FName without crashing the game if the index is invalid.
 unsafe fn safe_name(n: &FName) -> String {
@@ -252,6 +259,7 @@ struct Z {
     act_t: f32,
     act_ok: u32,
     idle_pos: FVector,
+    x: physics::Extra,
 }
 
 struct State {
@@ -278,6 +286,8 @@ struct State {
     attack_scanned: bool,
     melee_trigger: f32,
     melee_len: f32,
+    melee_damage: f32,
+    fallback_hits: u32,
     melee_done: bool,
     navmesh: Option<bool>,
     spawn_logs: u32,
@@ -309,6 +319,7 @@ struct State {
     veh_swings: u32,
     known_players: Vec<(usize, bool)>,
     melee_cdos: Vec<usize>,
+    local_pawn: usize,
 }
 
 impl State {
@@ -337,6 +348,8 @@ impl State {
             attack_scanned: false,
             melee_trigger: 160.0,
             melee_len: 1.0,
+            melee_damage: 0.35,
+            fallback_hits: 0,
             melee_done: false,
             navmesh: None,
             spawn_logs: 0,
@@ -366,6 +379,7 @@ impl State {
             veh_swings: 0,
             known_players: Vec::new(),
             melee_cdos: Vec::new(),
+            local_pawn: 0,
         }
     }
 }
@@ -1006,6 +1020,7 @@ unsafe fn trace_ch(wc: *mut UObject, a: &FVector, b: &FVector, ch: u8) -> Option
     c.enum_("TraceChannel", ch);
     c.u8_("bTraceComplex", 0);
     c.u8_("bIgnoreSelf", 1);
+    physics::put_ignore(&mut c);
     c.call();
     TOOLS.traces += 1;
     Some(c.ret_u8() != 0)
@@ -1102,6 +1117,7 @@ unsafe fn trace_hit(wc: *mut UObject, a: &FVector, b: &FVector) -> Option<(bool,
     c.enum_("TraceChannel", TOOLS.trace_channel);
     c.u8_("bTraceComplex", 0);
     c.u8_("bIgnoreSelf", 1);
+    physics::put_ignore(&mut c);
     c.call();
     TOOLS.traces += 1;
     if c.ret_u8() == 0 {
@@ -1255,7 +1271,17 @@ unsafe fn push_vehicle(z: &mut Z, clock: f32, dir: (f32, f32)) {
         return;
     }
     let o = comp as *mut UObject;
-    let mag = c.vehicle_push_impulse * (0.8 + 0.4 * rand01());
+    let mut mag = c.vehicle_push_impulse * (0.8 + 0.4 * rand01());
+    if c.vehicle_guard {
+        // a shove on a car at speed, or on a light loose part, sends it flying
+        if physics::speed_near(&z.aim_hit) > c.horde_push_max_speed {
+            return;
+        }
+        mag = mag.min(logic::push_caps(call_f32(o, "GetMass").unwrap_or(0.0)).0);
+        if mag <= 0.0 {
+            return;
+        }
+    }
     let imp = FVector { x: dir.0 * mag, y: dir.1 * mag, z: 0.0 };
     if let Some(mut f) = FnCall::new(o, "AddImpulseAtLocation") {
         f.vec("Impulse", &imp);
@@ -1514,6 +1540,11 @@ unsafe fn read_melee_info(st: &mut State) {
             if let (Some(d0), Some(r0)) = (sd, sr) {
                 // the swing sweeps in front of the character: useful reach ~ distance + radius
                 trigger = trigger.min((d0 + r0).max(90.0));
+            }
+            if let Some(d0) = dmg {
+                if d0 > 0.0 && d0 < 10.0 {
+                    st.melee_damage = d0;
+                }
             }
             if let Some(l) = len {
                 st.melee_len = (l / rate.unwrap_or(1.0).max(0.1)).clamp(0.4, 4.0);
@@ -2037,6 +2068,9 @@ unsafe fn spawn_one(st: &mut State, boss: bool) -> bool {
             x = pl.pos.x + r * ang.cos();
             y = pl.pos.y + r * ang.sin();
         }
+        if physics::spawn_blocked(x, y) {
+            continue;
+        }
         if c.ground_spawn && TOOLS.trace_ok {
             let far = r > 4000.0;
             let (ztop, zbot) = (pl.pos.z + if far { 600.0 } else { 220.0 }, pl.pos.z - if far { 2500.0 } else { 700.0 });
@@ -2170,6 +2204,7 @@ unsafe fn spawn_one(st: &mut State, boss: bool) -> bool {
         act_t: 0.0,
         act_ok: 0,
         idle_pos: FVector::default(),
+        x: Default::default(),
     };
     if c.walk_speed > 0.0 {
         let cmc = read_ptr(a as *mut UObject, "CharacterMovement");
@@ -2420,6 +2455,28 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
         };
         let tgt = st.players[ti];
         let z = &mut st.zombies[i];
+        // did the last swing really hurt? if the game did not apply it, the mod does
+        if let Some((at, who, widx, before)) = z.x.swing {
+            if clock >= at {
+                z.x.swing = None;
+                let still_there = who == tgt.ptr && !tgt.veh && obj_valid(who, widx);
+                let (dx, dy) = (tgt.pos.x - zp.x, tgt.pos.y - zp.y);
+                let near = (dx * dx + dy * dy).sqrt() <= st.melee_trigger + 30.0 && (tgt.pos.z - zp.z).abs() <= c.attack_height;
+                if still_there && near && ang_diff(dy.atan2(dx), z.yaw.to_radians()).abs().to_degrees() <= 70.0 {
+                    let o = who as *mut UObject;
+                    if let Some(now) = call_f32(o, "GetHealth") {
+                        if now > 0.0 && now >= before - 0.005 {
+                            let amount = st.melee_damage * c.zombie_damage_mult * horde::VARIANTS[z.variant].damage;
+                            apply_damage(who as *mut AActor, z.ptr as *mut AActor, amount);
+                            st.fallback_hits += 1;
+                            if st.fallback_hits <= 10 {
+                                ilog!("DANO zumbi #{}: o golpe do jogo nao tirou vida ({:.3}); mod aplicou {:.2} -> vida {:?}", z.id, before, amount, call_f32(o, "GetHealth"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if z.target != tgt.ptr {
             if z.target != 0 {
                 st.target_switches += 1;
@@ -2431,7 +2488,33 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
         }
         let a = z.ptr as *mut AActor;
 
+        // the player got in or out of a vehicle (or the target changed): forget everything about the old goal
+        if z.x.goal_key != (tgt.ptr, tgt.veh) {
+            if z.x.goal_key.0 != 0 {
+                z.aim_actor = 0;
+                z.aim_comp = 0;
+                z.aim_dist = f32::MAX;
+                z.breach_until = 0.0;
+                z.blk_veh = 0;
+                z.blk_seen = -100.0;
+                z.best_d = f32::MAX;
+                z.best_t = clock;
+                z.commit_until = 0.0;
+                z.commit_off = 0.0;
+                z.next_plan = 0.0;
+                z.stuck = 0;
+            }
+            z.x.goal_key = (tgt.ptr, tgt.veh);
+        }
+
         // ---- effective target: vehicle (occupied by the player / blocking the way) or the player itself ----
+        if z.breach_until > 0.0 && !z.x.breach_forced && z.aim_actor != 0 && z.aim_actor != tgt.ptr && obj_valid(z.aim_actor, z.aim_idx) {
+            if let Some((o, e)) = veh_info(&mut st.vehicles, clock, z.aim_actor, z.aim_idx) {
+                if logic::box_dist((tgt.pos.x, tgt.pos.y), (o.x, o.y), (e.x, e.y)) > 700.0 {
+                    z.breach_until = clock;
+                }
+            }
+        }
         if z.breach_until > 0.0 && clock >= z.breach_until {
             z.breach_until = 0.0;
             z.best_t = clock;
@@ -2483,7 +2566,37 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
         // ---- direction planning (rays) at ~trace_hz ----
         if clock >= z.next_plan {
             z.next_plan = clock + 1.0 / c.trace_hz + rand01() * 0.03;
-            if plan_steer(z, &zp, &goal, d, clock, aim_box) {
+            let mut walk_to = goal;
+            if c.intercept && !goal_is_veh && !tgt.veh && d > c.face_range {
+                let p = logic::lead_point((goal.x, goal.y), (tgt.vx, tgt.vy), d, c.zombie_speed);
+                walk_to.x = p.0;
+                walk_to.y = p.1;
+            }
+            // a car seen in the way a moment ago: head for the corner that leads around it
+            let mut around = None;
+            if !goal_is_veh && z.breach_until <= 0.0 && z.blk_seen > clock - 1.5 && z.blk_veh != 0 && obj_valid(z.blk_veh, z.blk_idx) {
+                if let Some((o, e)) = veh_info(&mut st.vehicles, clock, z.blk_veh, z.blk_idx) {
+                    around = logic::box_detour((zp.x, zp.y), (goal.x, goal.y), (o.x, o.y), (e.x, e.y));
+                }
+            }
+            let breached = if let Some((wx, wy)) = around {
+                let ang = (wy - zp.y).atan2(wx - zp.x);
+                let len = ((wx - zp.x).powi(2) + (wy - zp.y).powi(2)).sqrt().min(c.trace_length).max(60.0);
+                let pr = probe(a as *mut UObject, &zp, ang, len, c.cliff_avoid);
+                if !pr.mid && !pr.cliff {
+                    z.plan_ang = ang;
+                    z.plan_jump = false;
+                    z.commit_until = 0.0;
+                    z.blk_seen = z.blk_seen.max(clock - 1.0); // still going around it
+                    false
+                } else {
+                    plan_steer(z, &zp, &walk_to, d, clock, aim_box)
+                }
+            } else {
+                plan_steer(z, &zp, &walk_to, d, clock, aim_box)
+            };
+            if breached {
+                z.x.breach_forced = true;
                 st.breaches += 1;
                 if st.breaches <= 20 {
                     ilog!("zumbi #{}: sem passagem; vai QUEBRAR o veiculo {:#x} ({}) que bloqueia o caminho (total={})", z.id, z.blk_veh, class_name_of(z.blk_veh as *mut UObject), st.breaches);
@@ -2503,8 +2616,18 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
             && z.blk_seen > clock - 1.5
             && z.blk_veh != 0
             && obj_valid(z.blk_veh, z.blk_idx)
+            && veh_info(&mut st.vehicles, clock, z.blk_veh, z.blk_idx).map_or(false, |(o, e)| {
+                let car = ((o.x, o.y), (e.x, e.y));
+                logic::should_breach(
+                    logic::box_dist((zp.x, zp.y), car.0, car.1),
+                    logic::box_dist((tgt.pos.x, tgt.pos.y), car.0, car.1),
+                    clock - z.best_t,
+                    c.vehicle_breach_after,
+                )
+            })
         {
             start_breach(z, clock);
+            z.x.breach_forced = false;
             st.breaches += 1;
             if st.breaches <= 20 {
                 ilog!(
@@ -2546,6 +2669,7 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
             };
             let yaw = z.yaw;
             sync_ctrl(z, clock, yaw, &look);
+            physics::face_check(z, clock);
         }
 
         // ---- can it hit? vehicle: surface in reach; player: 3D reach, height, facing and no wall ----
@@ -2563,7 +2687,9 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
         } else {
             let dz = goal.z - zp.z;
             let d3 = (d * d + dz * dz).sqrt();
-            if d3 <= st.melee_trigger && dz.abs() <= c.attack_height {
+            let lx = goal.x + tgt.vx * 0.25 - zp.x;
+            let ly = goal.y + tgt.vy * 0.25 - zp.y;
+            if logic::swing_in_reach(d3, (lx * lx + ly * ly + dz * dz).sqrt(), st.melee_trigger) && dz.abs() <= c.attack_height {
                 yaw_err = ang_diff(bearing, z.yaw.to_radians()).abs().to_degrees();
                 let los_clear = if c.attack_los && TOOLS.trace_ok {
                     let (ux, uy) = (bearing.cos(), bearing.sin());
@@ -2580,7 +2706,14 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
         }
 
         // ---- attack ----
-        if z.own && can_hit && clock - z.last_attack >= c.attack_interval {
+        if !can_hit {
+            if clock - z.last_attack > c.attack_interval + 0.5 {
+                z.x.ready_at = 0.0;
+            }
+        } else if z.x.ready_at == 0.0 {
+            z.x.ready_at = clock + 0.05 + rand01() * 0.3;
+        }
+        if z.own && can_hit && clock >= z.x.ready_at && clock - z.last_attack >= c.attack_interval {
             let u = a as *mut UObject;
             let busy = call_bool(u, "IsPerformingMeleeAction").unwrap_or(false);
             if !busy {
@@ -2590,6 +2723,7 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
                 if scale_dmg {
                     set_melee_mult(&st.melee_cdos, mult);
                 }
+                let health_before = if goal_is_veh { None } else { call_f32(tgt.ptr as *mut UObject, "GetHealth") };
                 let mut ok = true;
                 if let Some(f) = atk {
                     ok = call_bool(u, f).unwrap_or(true);
@@ -2631,6 +2765,9 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
                         ok
                     );
                 }
+                if c.damage_fallback && c.own_damage <= 0.0 && ok {
+                    z.x.swing = health_before.map(|h| (clock + 0.55, tgt.ptr, tgt.idx, h));
+                }
                 if c.own_damage > 0.0 && ok && !goal_is_veh {
                     apply_damage(tgt.ptr as *mut AActor, a, c.own_damage * horde::VARIANTS[z.variant].damage);
                 }
@@ -2639,8 +2776,10 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
         let attacking = z.own && z.attack_until > clock;
 
         // ---- movement ----
-        let at_reach = if goal_is_veh { aim_known && z.aim_dist <= c.vehicle_reach * 0.75 } else { d < c.stop_distance || d < 1.0 };
-        if at_reach || attacking {
+        // keeps walking in while it swings, until it is really next to the target
+        let close = c.stop_distance.min(c.attack_close) * horde::VARIANTS[z.variant].scale.max(1.0);
+        let at_reach = if goal_is_veh { aim_known && z.aim_dist <= c.vehicle_reach * 0.55 } else { d < close || d < 1.0 };
+        if at_reach || (attacking && !(c.face_control && face_target)) {
             if use_kin {
                 kinematic_step(z, (0.0, 0.0), 0.0, false, dt);
             }
@@ -2650,6 +2789,10 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
         let mut vx = z.steer_ang.cos();
         let mut vy = z.steer_ang.sin();
         if c.smart_steering && c.separation_radius > 1.0 {
+            let crowding = d < 350.0 && !goal_is_veh;
+            let radius = if crowding { c.separation_radius.min(85.0) } else { c.separation_radius };
+            let (fx, fy) = (vx, vy);
+            let (mut px, mut py) = (0.0f32, 0.0f32);
             for (j, l) in locs.iter().enumerate() {
                 if j == i {
                     continue;
@@ -2657,13 +2800,18 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
                 if let Some(p) = l {
                     let (ox, oy) = (zp.x - p.x, zp.y - p.y);
                     let od = (ox * ox + oy * oy).sqrt();
-                    if od > 1.0 && od < c.separation_radius {
-                        let w = (1.0 - od / c.separation_radius) * 1.2;
-                        vx += ox / od * w;
-                        vy += oy / od * w;
+                    if od > 1.0 && od < radius {
+                        let w = (1.0 - od / radius) * 1.2;
+                        px += ox / od * w;
+                        py += oy / od * w;
                     }
                 }
             }
+            if crowding {
+                (px, py) = logic::sideways_only((px, py), (fx, fy));
+            }
+            vx += px;
+            vy += py;
             let nrm = (vx * vx + vy * vy).sqrt();
             if nrm > 0.001 {
                 vx /= nrm;
@@ -2986,12 +3134,16 @@ unsafe fn begin_wave(st: &mut State, wave: u32) {
 unsafe fn update(pc: *mut UObject, dt: f32) {
     // a listen server ticks one PlayerController per connected player: run only for the local one
     if call_bool(pc, "IsLocalController") == Some(false) {
+        if has_authority(pc) {
+            net::host_remote_tick(pc);
+        }
         return;
     }
     let host = has_authority(pc);
     panel::IS_HOST = Some(host);
     if !host {
-        return; // only the host runs the mod
+        net::client_tick(pc);
+        return; // only the host runs the zombies
     }
     let c = cfg();
     panel::sync_melee();
@@ -3021,12 +3173,18 @@ unsafe fn update(pc: *mut UObject, dt: f32) {
     }
     // players (pawn list at ~4 Hz, position every frame)
     st.player_timer -= dt;
-    if st.player_timer <= 0.0 || st.players.is_empty() {
+    // getting in or out of a vehicle changes the pawn: do not wait for the next refresh
+    let pawn_changed = st.local_pawn != ppawn as usize;
+    st.local_pawn = ppawn as usize;
+    if st.player_timer <= 0.0 || st.players.is_empty() || pawn_changed {
         st.player_timer = 0.25;
         refresh_players(st, pc, ppawn);
     }
     update_player_motion(st, dt);
     panel::run_commands(st);
+    physics::refresh_ray_ignore(st);
+    physics::refresh_cars(st);
+    physics::guard(st, dt);
     if !panel::FROZEN {
         horde::frame(st, dt);
     }
@@ -3092,6 +3250,7 @@ unsafe fn update(pc: *mut UObject, dt: f32) {
         st.maint_timer = 0.0;
         maintenance(st);
         horde::watchdog(st);
+        physics::refresh_ray_ignore(st);
     }
 
     match st.phase {
@@ -3163,6 +3322,24 @@ unsafe fn update(pc: *mut UObject, dt: f32) {
 // hooks
 // =============================================================================================
 
+unsafe extern "C" fn event_hook(obj: *mut UObject, function: *mut UFunction, params: *mut ()) {
+    let vt = (*obj).vtable as usize;
+    let mut orig = 0usize;
+    for (v, o) in EVENT_HOOKS.iter() {
+        if *v == vt {
+            orig = *o;
+            break;
+        }
+    }
+    if net::on_event(obj, function, params) {
+        return; // a message between copies of the mod: the game must not see it
+    }
+    if orig != 0 {
+        let f: unsafe extern "C" fn(*mut UObject, *mut UFunction, *mut ()) = transmute(orig);
+        f(obj, function, params);
+    }
+}
+
 unsafe extern "C" fn tick_hook(act: *mut AActor, dt: f32) {
     let vt = (*act).uobject.vtable as usize;
     let mut orig = 0usize;
@@ -3199,8 +3376,13 @@ unsafe fn on_construct(params: *mut FStaticConstructObjectParameters, obj: *mut 
     }
     let orig = *newvt.add(idx);
     *newvt.add(idx) = tick_hook as *const () as usize;
-    (*obj).vtable = newvt;
+    let slot = offset_of!(UObjectVTable, ProcessEvent) / size_of::<usize>();
+    if slot < count {
+        EVENT_HOOKS.push((newvt as usize, *newvt.add(slot)));
+        *newvt.add(slot) = event_hook as *const () as usize;
+    }
     TICK_HOOKS.push((newvt as usize, orig));
+    (*obj).vtable = newvt;
     ilog!("Tick do PlayerController ligado");
 }
 
@@ -3211,6 +3393,8 @@ unsafe fn on_load_map() {
     TOOLS.calibrated = false;
     TOOLS.trace_ok = false;
     FN_CACHE.clear();
+    physics::reset();
+    net::reset();
     panel::reset();
     brickhud::runtime::on_load_map();
     ilog!("mapa carregado, estado reiniciado");
