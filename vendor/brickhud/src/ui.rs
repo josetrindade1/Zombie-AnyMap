@@ -291,8 +291,8 @@ impl<'a> Ui<'a> {
             label_color: None,
             counter: 0,
             widget_n: 0,
-            on_text: "Ligado",
-            off_text: "Desligado",
+            on_text: crate::lang::tr("Ligado", "On"),
+            off_text: crate::lang::tr("Desligado", "Off"),
             card_icon: None,
             warnings: Vec::new(),
         };
@@ -1423,7 +1423,7 @@ impl<'a> Ui<'a> {
         self.p.face(name_r, t.radius, t.highlight, c);
         let tr = name_r.inset_xy(10.0, 0.0);
         if self.st.preset_name.is_empty() && !editing {
-            self.p.text(tr, "Nome do preset (vazio = padrão)", t.font_small, t.text_hint, Align::Left, false);
+            self.p.text(tr, crate::lang::tr("Nome do preset (vazio = padrão)", "Preset name (empty = default)"), t.font_small, t.text_hint, Align::Left, false);
         } else {
             let caret = if editing && ((self.st.time * 2.0) as i64) % 2 == 0 { "|" } else { "" };
             let shown = format!("{}{}", self.st.preset_name, caret);
@@ -1431,7 +1431,7 @@ impl<'a> Ui<'a> {
         }
 
         // ---- botoes ----
-        let labels = ["Salvar", "Carregar", "Apagar", "Restaurar padrões"];
+        let labels = [crate::lang::tr("Salvar", "Save"), crate::lang::tr("Carregar", "Load"), crate::lang::tr("Apagar", "Delete"), crate::lang::tr("Restaurar padrões", "Restore defaults")];
         let styles = [ButtonStyle::Normal, ButtonStyle::Normal, ButtonStyle::Danger, ButtonStyle::Accent];
         let mut x = name_r.right() + gap;
         for i in 0..4 {

@@ -42,7 +42,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ZombieAnyMap-windows
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/bin/zombie_anymap.dll
           if-no-files-found: error
 
   release:
@@ -60,5 +62,8 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.zip
+          # the loose DLL is what the in-game "Update now" button downloads
+          files: |
+            dist/*.zip
+            dist/bin/zombie_anymap.dll
           generate_release_notes: true

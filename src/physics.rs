@@ -19,6 +19,10 @@ pub(crate) struct Extra {
     pub(crate) swing: Option<(f32, usize, i32, f32)>,
     /// earliest moment for the first swing after getting in reach (so a group does not hit as one)
     pub(crate) ready_at: f32,
+    /// seconds lying unconscious
+    pub(crate) downed: f32,
+    /// last plan was a straight line to the target
+    pub(crate) direct: bool,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -32,7 +36,9 @@ pub(crate) unsafe fn refresh_ray_ignore(st: &State) {
     RAY_IGNORE.clear();
     let living = st.zombies.iter().map(|z| (z.ptr, z.idx));
     let dead = st.corpses.iter().map(|(h, _)| (h.ptr, h.idx));
-    for (ptr, idx) in living.chain(dead) {
+    // players on foot are not walls either
+    let players = st.players.iter().filter(|p| !p.veh).map(|p| (p.ptr, p.idx));
+    for (ptr, idx) in living.chain(dead).chain(players) {
         if obj_valid(ptr, idx) {
             RAY_IGNORE.push(ptr);
         }

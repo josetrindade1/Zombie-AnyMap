@@ -32,7 +32,7 @@ use std::io::Write;
 
 set_module_name!(b"zombie_anymap\0");
 
-const VERSION: &str = "1.1.0";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PI: f32 = core::f32::consts::PI;
 
 #[no_mangle]
@@ -92,6 +92,10 @@ macro_rules! dlog {
 }
 
 mod horde;
+mod lang;
+mod release;
+mod sync;
+mod update;
 mod hud;
 mod net;
 mod panel;
@@ -281,6 +285,9 @@ struct State {
     ai_class: Option<Handle>,
     boss_class: Option<Handle>,
     boss_pending: bool,
+    boss_tries: u32,
+    /// size of the current wave (already scaled by players and capped)
+    wave_size: u32,
     next_id: u32,
     attack_fn: Option<&'static str>,
     attack_scanned: bool,
@@ -343,6 +350,8 @@ impl State {
             ai_class: None,
             boss_class: None,
             boss_pending: false,
+            boss_tries: 0,
+            wave_size: 0,
             next_id: 1,
             attack_fn: None,
             attack_scanned: false,
@@ -684,6 +693,15 @@ impl FnCall {
     }
     fn find(&self, n: &str) -> Option<(usize, i32)> {
         unsafe { FN_CACHE[self.ci].1.iter().find(|p| p.name == n).map(|p| (p.off, p.size)) }
+    }
+    /// Like `put`, but the name matches in any letter case (the engine reports `Switch` as `SWITCH`)
+    /// and the parameter must be exactly where expected.
+    unsafe fn put_at(&mut self, n: &str, off: usize, bytes: &[u8]) -> bool {
+        let ok = FN_CACHE[self.ci].1.iter().any(|p| p.name.eq_ignore_ascii_case(n) && p.off == off && p.size as usize == bytes.len());
+        if ok && off + bytes.len() <= 512 {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.buf.buf.as_mut_ptr().add(off), bytes.len());
+        }
+        ok
     }
     unsafe fn put(&mut self, n: &str, want: i32, bytes: &[u8]) -> bool {
         match self.find(n) {
@@ -1756,19 +1774,50 @@ unsafe fn take_over(st: &State, z: &mut Z) {
 }
 
 /// Syncs the controller rotation and focus with the body (the zombie's head/aim follows where it looks).
-unsafe fn sync_ctrl(z: &mut Z, clock: f32, yaw_deg: f32, look: &FVector) {
-    if !cfg().face_control || clock < z.ctrl_t || z.ctrl == 0 || !obj_valid(z.ctrl, z.ctrl_idx) {
+unsafe fn sync_ctrl(z: &mut Z, clock: f32, yaw_deg: f32, pitch_deg: f32, look: &FVector) {
+    if !cfg().face_control || clock < z.ctrl_t {
         return;
     }
-    z.ctrl_t = clock + 0.09;
+    z.ctrl_t = clock + 0.05;
+    if z.ctrl == 0 || !obj_valid(z.ctrl, z.ctrl_idx) {
+        let found = controller_of(z.ptr as *mut AActor);
+        if found.is_null() {
+            return;
+        }
+        z.ctrl = found as usize;
+        z.ctrl_idx = (*found).internal_index;
+    }
     let ctrl = z.ctrl as *mut UObject;
     if let Some(mut f) = FnCall::new(ctrl, "SetControlRotation") {
-        f.vec("NewRotation", &FVector { x: 0.0, y: yaw_deg, z: 0.0 });
+        f.vec("NewRotation", &FVector { x: pitch_deg, y: yaw_deg, z: 0.0 });
         f.call();
     }
     if let Some(mut f) = FnCall::new(ctrl, "K2_SetFocalPoint") {
         f.vec("FP", look);
         f.call();
+    }
+}
+
+static mut VIEW_LOGS: u8 = 0;
+/// offset of RemoteViewYaw in the zombie (all zombies share the class layout)
+static mut VIEW_OFF: Option<(usize, usize)> = None; // (class, offset)
+
+/// `ABaseCharacter::RemoteViewYaw` (replicated, so guests see it too): where the zombie's head points.
+unsafe fn set_view_yaw(z: &Z, a: *mut AActor, yaw: f32) {
+    if !cfg().face_control {
+        return;
+    }
+    let class = (*(a as *mut UObject)).class_private as usize;
+    if VIEW_OFF.map_or(true, |v| v.0 != class) {
+        VIEW_OFF = find_prop(a as *mut UObject, "RemoteViewYaw").filter(|p| p.1 == 1).map(|p| (class, p.0));
+    }
+    if let Some((_, off)) = VIEW_OFF {
+        let at = (a as *mut u8).add(off);
+        if VIEW_LOGS < 6 && z.attack_ok == 0 {
+            VIEW_LOGS += 1;
+            ilog!("olhar: zumbi #{} RemoteViewYaw antes={:.0}gr, corpo={:.0}gr", z.id, *at as f32 * 360.0 / 256.0, yaw.rem_euclid(360.0));
+        }
+        *at = logic::angle_byte(yaw);
     }
 }
 
@@ -2028,6 +2077,7 @@ fn pick_target(players: &[Player], z: &Z, zp: &FVector, hyst: f32) -> Option<usi
 // =============================================================================================
 
 unsafe fn spawn_one(st: &mut State, boss: bool) -> bool {
+    const HALF_Z: f32 = 90.0;
     let c = cfg();
     let class_src = if boss { st.boss_class } else { st.class };
     if !h_valid(&class_src) || st.players.is_empty() {
@@ -2040,7 +2090,7 @@ unsafe fn spawn_one(st: &mut State, boss: bool) -> bool {
     let use_ahead = !boss && c.spawn_ahead && (st.requeued > 0 || c.spawn_ahead_all) && pl.speed >= c.spawn_ahead_min_speed;
     let mut spot: Option<(FVector, f32, bool)> = None;
     let mut ahead_info = (0.0f32, 0.0f32, 0.0f32);
-    for _ in 0..8 {
+    for attempt in 0..8 {
         let (x, y, r);
         if use_ahead {
             let heading = pl.vy.atan2(pl.vx);
@@ -2071,10 +2121,18 @@ unsafe fn spawn_one(st: &mut State, boss: bool) -> bool {
         if physics::spawn_blocked(x, y) {
             continue;
         }
+        // the point was chosen around one player: it must not be on top of another one
+        if st.players.iter().any(|p| ((p.pos.x - x).powi(2) + (p.pos.y - y).powi(2)).sqrt() < c.min_radius * 0.6) {
+            continue;
+        }
         if c.ground_spawn && TOOLS.trace_ok {
             let far = r > 4000.0;
             let (ztop, zbot) = (pl.pos.z + if far { 600.0 } else { 220.0 }, pl.pos.z - if far { 2500.0 } else { 700.0 });
             if let Some(g) = find_ground(wc, x, y, ztop, zbot) {
+                // first tries: same level as the player (not on a roof or down a pit)
+                if attempt < 5 && (g - (pl.pos.z - HALF_Z)).abs() > 350.0 {
+                    continue;
+                }
                 // clearance for the capsule (free height)
                 let head = trace(wc, &FVector { x, y, z: g + 40.0 }, &FVector { x, y, z: g + 190.0 });
                 if !head {
@@ -2418,7 +2476,7 @@ unsafe fn plan_steer(z: &mut Z, zp: &FVector, goal: &FVector, d: f32, clock: f32
                 return true;
             }
             let s = if rand01() < 0.5 { 1.0 } else { -1.0 };
-            s * 2.6
+            s * 1.9
         }
     };
     z.commit_off = off;
@@ -2459,7 +2517,8 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
         if let Some((at, who, widx, before)) = z.x.swing {
             if clock >= at {
                 z.x.swing = None;
-                let still_there = who == tgt.ptr && !tgt.veh && obj_valid(who, widx);
+                // an old swing (the zombie was knocked down in the middle of it) must not hurt later
+                let still_there = clock - at < 0.5 && who == tgt.ptr && !tgt.veh && obj_valid(who, widx);
                 let (dx, dy) = (tgt.pos.x - zp.x, tgt.pos.y - zp.y);
                 let near = (dx * dx + dy * dy).sqrt() <= st.melee_trigger + 30.0 && (tgt.pos.z - zp.z).abs() <= c.attack_height;
                 if still_there && near && ang_diff(dy.atan2(dx), z.yaw.to_radians()).abs().to_degrees() <= 70.0 {
@@ -2565,9 +2624,16 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
 
         // ---- direction planning (rays) at ~trace_hz ----
         if clock >= z.next_plan {
-            z.next_plan = clock + 1.0 / c.trace_hz + rand01() * 0.03;
+            // far zombies think less often: with big hordes the rays were the main cost
+            let far = if d > 4000.0 { 3.0 } else if d > 2000.0 { 2.0 } else { 1.0 };
+            z.next_plan = clock + far / c.trace_hz + rand01() * 0.03;
             let mut walk_to = goal;
             if c.intercept && !goal_is_veh && !tgt.veh && d > c.face_range {
+                let p = logic::lead_point((goal.x, goal.y), (tgt.vx, tgt.vy), d, c.zombie_speed);
+                walk_to.x = p.0;
+                walk_to.y = p.1;
+            }
+            if c.intercept && goal_is_veh && tgt.veh && z.aim_actor == tgt.ptr && d > 700.0 {
                 let p = logic::lead_point((goal.x, goal.y), (tgt.vx, tgt.vy), d, c.zombie_speed);
                 walk_to.x = p.0;
                 walk_to.y = p.1;
@@ -2595,6 +2661,7 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
             } else {
                 plan_steer(z, &zp, &walk_to, d, clock, aim_box)
             };
+            z.x.direct = around.is_none() && !breached && ang_diff(z.plan_ang, (walk_to.y - zp.y).atan2(walk_to.x - zp.x)).abs() < 0.05;
             if breached {
                 z.x.breach_forced = true;
                 st.breaches += 1;
@@ -2603,6 +2670,9 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
                 }
                 note_vehicle(z.blk_veh, "bloqueando o caminho de um zumbi");
             }
+        }
+        if z.x.direct && !goal_is_veh && d <= 1500.0 {
+            z.plan_ang = bearing;
         }
         // progress toward the player: a long time without getting closer and blocked by a vehicle => break it
         if d < z.best_d - 120.0 {
@@ -2656,19 +2726,21 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
         let hit_bearing = if aim_known { (z.aim_hit.y - zp.y).atan2(z.aim_hit.x - zp.x) } else { bearing };
         let attacking0 = z.own && z.attack_until > clock;
         let near_veh = goal_is_veh && z.aim_dist <= 350.0;
-        let face_target = attacking0 || near_veh || (!goal_is_veh && d <= c.face_range);
+        // close, attacking, or already walking roughly at the player: look AT the player, not past him
+        let at_player = !goal_is_veh && d <= 2500.0 && ang_diff(z.steer_ang, bearing).abs() <= 1.0;
+        let face_target = attacking0 || near_veh || at_player || (!goal_is_veh && d <= c.face_range);
 
-        // ---- rotation: face the target when close/attacking; otherwise face where it walks ----
+        // ---- rotation: face the target; otherwise face where it walks ----
         if z.own || use_kin || c.chase_mode == 2 {
             let fb = if face_target { hit_bearing } else { z.steer_ang };
             face_angle(z, a, fb.to_degrees(), dt);
-            let look = if face_target {
-                if aim_known { z.aim_hit } else { goal }
-            } else {
-                FVector { x: zp.x + z.steer_ang.cos() * 1500.0, y: zp.y + z.steer_ang.sin() * 1500.0, z: zp.z }
-            };
+            // the head and torso follow the game's view angles, which nothing else updates for zombies
+            set_view_yaw(z, a, z.yaw);
+            let rise = if face_target { ((goal.z - zp.z) / d.max(100.0)).clamp(-0.8, 0.8) } else { 0.0 };
+            let yr = z.yaw.to_radians();
+            let look = FVector { x: zp.x + yr.cos() * 1000.0, y: zp.y + yr.sin() * 1000.0, z: zp.z + 60.0 + rise * 1000.0 };
             let yaw = z.yaw;
-            sync_ctrl(z, clock, yaw, &look);
+            sync_ctrl(z, clock, yaw, rise.atan().to_degrees(), &look);
             physics::face_check(z, clock);
         }
 
@@ -2778,7 +2850,9 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
         // ---- movement ----
         // keeps walking in while it swings, until it is really next to the target
         let close = c.stop_distance.min(c.attack_close) * horde::VARIANTS[z.variant].scale.max(1.0);
-        let at_reach = if goal_is_veh { aim_known && z.aim_dist <= c.vehicle_reach * 0.55 } else { d < close || d < 1.0 };
+        // being under (or over) the player is not "there": keep moving instead of standing and staring
+        let height = if goal_is_veh { 0.0 } else { goal.z - zp.z };
+        let at_reach = if goal_is_veh { aim_known && z.aim_dist <= c.vehicle_reach * 0.55 } else { (d < close && height.abs() <= c.attack_height) || d < 1.0 };
         if at_reach || (attacking && !(c.face_control && face_target)) {
             if use_kin {
                 kinematic_step(z, (0.0, 0.0), 0.0, false, dt);
@@ -2807,16 +2881,7 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
                     }
                 }
             }
-            if crowding {
-                (px, py) = logic::sideways_only((px, py), (fx, fy));
-            }
-            vx += px;
-            vy += py;
-            let nrm = (vx * vx + vy * vy).sqrt();
-            if nrm > 0.001 {
-                vx /= nrm;
-                vy /= nrm;
-            }
+            (vx, vy) = logic::with_separation((fx, fy), (px, py));
         }
         let speed = c.zombie_speed * z.speed_mult * horde::VARIANTS[z.variant].speed;
         if use_kin {
@@ -2842,6 +2907,14 @@ unsafe fn drive_zombies(st: &mut State, dt: f32) {
                 if TOOLS.jump_ok == Some(true) {
                     (*a).uobject.CallFunction("Jump", core::ptr::null_mut::<u8>());
                 }
+            }
+        }
+
+        // the player is just above (crate, low roof, truck bed): try to jump up
+        if c.jump_when_stuck && !use_kin && z.own && !goal_is_veh && d < 220.0 && height > c.attack_height && height < 400.0 && clock - z.last_jump > 1.5 {
+            z.last_jump = clock;
+            if has_function(a as *mut UObject, "Jump") {
+                (*a).uobject.CallFunction("Jump", core::ptr::null_mut::<u8>());
             }
         }
 
@@ -2907,10 +2980,17 @@ unsafe fn maintenance(st: &mut State) {
             new_corpses.push((Handle { ptr: z.ptr, idx: z.idx }, now));
             continue;
         }
-        if c.zombie_lifetime > 0.0 && now - z.born > c.zombie_lifetime {
-            destroy_actor(&Handle { ptr: z.ptr, idx: z.idx });
-            dlog!("zumbi #{} removido por tempo de vida (nao conta como morte)", z.id);
-            continue;
+        // knocked out zombies held a slot and could keep a wave from ever ending
+        if is_down(u) && !panel::FROZEN {
+            z.x.downed += 1.0;
+            if c.downed_timeout > 0.0 && z.x.downed >= c.downed_timeout {
+                destroy_actor(&Handle { ptr: z.ptr, idx: z.idx });
+                finished += 1;
+                dlog!("zumbi #{} nocauteado ha {:.0}s: conta como morte", z.id, z.x.downed);
+                continue;
+            }
+        } else {
+            z.x.downed = 0.0;
         }
         let Some(zp) = get_actor_location(a) else {
             kept.push(z);
@@ -2937,7 +3017,22 @@ unsafe fn maintenance(st: &mut State) {
         }
         if d > lim {
             destroy_actor(&Handle { ptr: z.ptr, idx: z.idx });
-            requeue += 1;
+            if z.boss {
+                st.boss_pending = true;
+            } else {
+                requeue += 1;
+            }
+            continue;
+        }
+        // old AND not fighting AND away from everyone: comes back instead of vanishing from the wave
+        if c.zombie_lifetime > 0.0 && now - z.born > c.zombie_lifetime && now - z.last_attack > 30.0 && d > c.face_range * 2.0 {
+            destroy_actor(&Handle { ptr: z.ptr, idx: z.idx });
+            if z.boss {
+                st.boss_pending = true;
+            } else {
+                requeue += 1;
+            }
+            dlog!("zumbi #{} reciclado por tempo de vida (volta a nascer)", z.id);
             continue;
         }
 
@@ -2956,9 +3051,23 @@ unsafe fn maintenance(st: &mut State) {
         if c.recycle_stuck > 0.0 && z.stuck as f32 >= c.recycle_stuck && d > c.face_range * 2.0 {
             ilog!("zumbi #{} preso ha {}s a {:.0}cm do jogador: reciclado (volta a nascer)", z.id, z.stuck, d);
             destroy_actor(&Handle { ptr: z.ptr, idx: z.idx });
-            requeue += 1;
+            if z.boss {
+                st.boss_pending = true;
+            } else {
+                requeue += 1;
+            }
             st.recycled += 1;
             continue;
+        }
+
+        // first try to get loose (sidestep + jump), long before the observer has to remove it
+        if z.own && !z.kin && (z.stuck == 3 || z.stuck == 6) {
+            z.commit_off = if rand01() < 0.5 { 1.5 } else { -1.5 };
+            z.commit_until = now + 1.2;
+            z.next_plan = 0.0;
+            if c.jump_when_stuck && has_function(u, "Jump") {
+                (*a).uobject.CallFunction("Jump", core::ptr::null_mut::<u8>());
+            }
         }
 
         // pending controller swap: Possess may only have taken effect later
@@ -2988,7 +3097,9 @@ unsafe fn maintenance(st: &mut State) {
         if (c.chase_mode == 1 || c.chase_mode == 2) && !z.forced && z.stuck >= 2 {
             z.forced = true;
             z.forced_at = now;
-            ilog!("zumbi #{} parado a {:.0}cm: o mod assume o controle (IA do jogo nao o move)", z.id, d);
+            if !z.own {
+                ilog!("zumbi #{} parado a {:.0}cm: o mod assume o controle (IA do jogo nao o move)", z.id, d);
+            }
         }
         if z.forced && c.ai_takeover && !z.took {
             take_over(st, &mut z);
@@ -3053,8 +3164,7 @@ unsafe fn maintenance(st: &mut State) {
     // each wave only gets a limited number of respawns, otherwise zombies that keep getting stuck
     // are recycled forever and the wave never ends
     if c.wave_mode {
-        let size = c.wave_start + c.wave_growth * st.wave.saturating_sub(1);
-        let allowed = (size * 2).saturating_sub(st.wave_requeued);
+        let allowed = st.wave_size.saturating_mul(2).saturating_sub(st.wave_requeued);
         if requeue > allowed {
             ilog!("onda {}: limite de reaparecimentos atingido; {} zumbi(s) removido(s) sem voltar", st.wave, requeue - allowed);
             requeue = allowed;
@@ -3107,7 +3217,9 @@ unsafe fn begin_wave(st: &mut State, wave: u32) {
     st.wave = wave;
     st.wave_requeued = 0;
     st.requeued = 0;
-    st.to_spawn = c.wave_start + c.wave_growth * (wave - 1);
+    st.wave_size = logic::wave_size(c.wave_start, c.wave_growth, wave, st.players.len() as u32, c.players_scale, c.max_wave_size);
+    st.to_spawn = st.wave_size;
+    st.boss_tries = 0;
     st.spawn_timer = 0.0;
     st.phase = Phase::Active;
     st.boss_pending = c.boss_every_waves > 0 && wave % c.boss_every_waves == 0;
@@ -3131,6 +3243,8 @@ unsafe fn begin_wave(st: &mut State, wave: u32) {
     }
 }
 
+static mut HUD_TICK: Option<std::time::Instant> = None;
+
 unsafe fn update(pc: *mut UObject, dt: f32) {
     // a listen server ticks one PlayerController per connected player: run only for the local one
     if call_bool(pc, "IsLocalController") == Some(false) {
@@ -3141,8 +3255,19 @@ unsafe fn update(pc: *mut UObject, dt: f32) {
     }
     let host = has_authority(pc);
     panel::IS_HOST = Some(host);
+    // host AND guest: make sure there is a HUD to draw on, follow the game's language, look for updates
+    if HUD_TICK.map_or(true, |t| t.elapsed().as_secs_f32() >= 1.0) {
+        HUD_TICK = Some(std::time::Instant::now());
+        ensure_tools();
+        brickhud::runtime::ensure_hud_for(pc);
+        lang::refresh();
+        if cfg().update_check {
+            update::check_once();
+        }
+    }
     if !host {
         net::client_tick(pc);
+        sync::guest_tick();
         return; // only the host runs the zombies
     }
     let c = cfg();
@@ -3280,8 +3405,17 @@ unsafe fn update(pc: *mut UObject, dt: f32) {
             if !panel::PAUSED && st.boss_pending && st.spawn_timer <= 0.0 && st.zombies.len() < c.max_alive + 1 {
                 if h_valid(&st.boss_class) && spawn_one(st, true) {
                     ilog!("chefe spawnado na onda {}", st.wave);
+                    st.boss_pending = false;
+                    st.boss_tries = 0;
+                } else {
+                    // no free ground right now (or class still loading): try again instead of losing the boss
+                    st.boss_tries += 1;
+                    st.spawn_timer = 1.0;
+                    if st.boss_tries >= 15 {
+                        ilog!("onda {}: nao consegui criar o chefe; seguindo sem ele", st.wave);
+                        st.boss_pending = false;
+                    }
                 }
-                st.boss_pending = false;
             }
             if c.wave_mode && st.to_spawn == 0 && st.zombies.is_empty() && !st.boss_pending {
                 ilog!("onda {} concluida (mortos no total: {})", st.wave, st.killed_total);
@@ -3413,6 +3547,8 @@ pub unsafe extern "C" fn mod_init() {
     INITED = true;
 
     T0 = Some(std::time::Instant::now());
+    // o log da sessao anterior (ex.: de um crash) nao e mais apagado ao abrir o jogo
+    let _ = std::fs::rename("zombie_anymap.log", "zombie_anymap.anterior.log");
     LOGFILE = std::fs::File::create("zombie_anymap.log").ok();
 
     brickrust::init();

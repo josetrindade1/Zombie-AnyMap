@@ -1,5 +1,6 @@
 //! What every player sees: status card, minimap and wave announcements. Draws from a `HudState`,
 //! which is built locally on the host and received from the host by everyone else.
+use crate::lang::tr;
 use crate::wire::{self, HudState};
 use brickhud::draw::{Align, Painter};
 use brickhud::prelude::*;
@@ -16,6 +17,20 @@ pub(crate) struct Anim {
 }
 
 const BANNER: f32 = 4.0;
+
+/// This player's own choices (the host only decides what is allowed, through `HudState::flags`).
+pub(crate) struct View {
+    pub status: bool,
+    pub radar: bool,
+    pub banner: bool,
+    pub compact: bool,
+    pub status_corner: Corner,
+    pub radar_corner: Corner,
+    pub radar_size: f32,
+    /// 0 = use the host's
+    pub radar_range_m: u32,
+    pub top: f32,
+}
 
 fn kind_color(kind: u8) -> u32 {
     match kind & !wire::BOSS {
@@ -37,35 +52,47 @@ fn big_text(ui: &mut Ui, r: Rect, text: &str, size: f32, color: Color) {
     ui.p.text(r, text, size, color, Align::Center, true);
 }
 
-pub(crate) fn draw(anim: &mut Anim, ui: &mut Ui, dt: f32, canvas: (f32, f32), heading_deg: Option<f32>, s: &HudState) {
+pub(crate) fn draw(anim: &mut Anim, ui: &mut Ui, dt: f32, canvas: (f32, f32), heading_deg: Option<f32>, s: &HudState, v: &View) {
     anim.time += dt;
-    announce(anim, ui, dt, canvas, s);
-    if s.flags & wire::SHOW_STATUS != 0 {
-        status(ui, canvas, s);
+    announce(anim, ui, dt, canvas, s, v.banner);
+    let status_on = v.status && s.flags & wire::SHOW_STATUS != 0;
+    if status_on {
+        status(ui, canvas, s, v);
     }
-    if s.flags & wire::SHOW_RADAR != 0 {
+    if v.radar && s.flags & wire::SHOW_RADAR != 0 {
         if let Some(h) = heading_deg {
-            radar(anim, ui, canvas, h, s);
+            // both in the same corner would overlap: the minimap goes to the one above/below
+            let corner = if status_on && v.radar_corner as u8 == v.status_corner as u8 { Corner::from_index(v.radar_corner as u32 ^ 2) } else { v.radar_corner };
+            radar(anim, ui, canvas, h, s, v, corner);
         }
     }
 }
 
-fn announce(a: &mut Anim, ui: &mut Ui, dt: f32, canvas: (f32, f32), s: &HudState) {
+/// A notice at the top of the screen (outdated version).
+pub(crate) fn notice(ui: &mut Ui, canvas: (f32, f32), title: &str, sub: &str) {
+    let (vw, vh) = canvas;
+    let back = Rect::new(vw * 0.5 - 330.0, vh * 0.045, 660.0, 66.0);
+    ui.p.round(back, 8.0, Color::rgba(0x1C, 0x1E, 0x22, 215));
+    big_text(ui, Rect::new(back.x, back.y + 5.0, back.w, 32.0), title, 24.0, ui.theme.warn);
+    big_text(ui, Rect::new(back.x, back.y + 37.0, back.w, 24.0), sub, 17.0, ui.theme.text);
+}
+
+fn announce(a: &mut Anim, ui: &mut Ui, dt: f32, canvas: (f32, f32), s: &HudState, show: bool) {
     if s.wave != a.wave {
         a.wave = s.wave;
         if s.wave > 0 {
-            a.title = format!("ONDA {}", s.wave);
-            a.sub = if s.total > 0 { format!("{} zumbis", s.total) } else { String::new() };
+            a.title = format!("{} {}", tr("ONDA", "WAVE"), s.wave);
+            a.sub = if s.total > 0 { format!("{} {}", s.total, tr("zumbis", "zombies")) } else { String::new() };
             a.banner_t = BANNER;
         }
     } else if s.phase == wire::PAUSE && a.phase == wire::ACTIVE {
-        a.title = format!("ONDA {} CONCLUÍDA", s.wave);
-        a.sub = "respire enquanto pode".to_string();
+        a.title = if brickhud::lang::is_portuguese() { format!("ONDA {} CONCLUÍDA", s.wave) } else { format!("WAVE {} CLEARED", s.wave) };
+        a.sub = tr("respire enquanto pode", "catch your breath").to_string();
         a.banner_t = BANNER;
     }
     a.phase = s.phase;
     a.banner_t = (a.banner_t - dt).max(0.0);
-    if s.flags & wire::SHOW_BANNER == 0 {
+    if !show || s.flags & wire::SHOW_BANNER == 0 {
         return;
     }
     let (vw, vh) = canvas;
@@ -85,50 +112,59 @@ fn announce(a: &mut Anim, ui: &mut Ui, dt: f32, canvas: (f32, f32), s: &HudState
     }
 }
 
-fn status(ui: &mut Ui, canvas: (f32, f32), s: &HudState) {
+fn status(ui: &mut Ui, canvas: (f32, f32), s: &HudState, v: &View) {
     let t = ui.theme;
     let (white, red, orange, good, warn) = (t.text, t.red, t.orange, t.good, t.warn);
     let (line, color) = if s.flags & wire::STOPPED != 0 {
-        ("pausado".to_string(), warn)
+        (tr("pausado", "paused").to_string(), warn)
     } else {
         match s.phase {
-            wire::DELAY => (format!("começa em {} s", s.secs), warn),
-            wire::PAUSE => (format!("próxima em {} s", s.secs), good),
-            _ => ("em andamento".to_string(), t.text_orange),
+            wire::DELAY => (format!("{} {} s", tr("começa em", "starts in"), s.secs), warn),
+            wire::PAUSE => (format!("{} {} s", tr("próxima em", "next in"), s.secs), good),
+            _ => (tr("em andamento", "in progress").to_string(), t.text_orange),
         }
     };
-    let title = if s.wave > 0 { format!("Zumbis - Onda {}", s.wave) } else { "Zumbis".to_string() };
+    let name = tr("Zumbis", "Zombies");
+    let title = if s.wave > 0 { format!("{} - {} {}", name, tr("Onda", "Wave"), s.wave) } else { name.to_string() };
+    let top = matches!(v.status_corner, Corner::TopLeft | Corner::TopRight);
+    let margin = Vec2::new(24.0, if top { v.top } else { 24.0 });
     ui.card_icon(Icon::Shield);
-    // below the game's own help banner in the top right corner
-    ui.card_at(&title, 300.0, Corner::TopRight, Vec2::new(24.0, s.top as f32), Vec2::new(canvas.0, canvas.1), |ui| {
+    ui.card_at(&title, if v.compact { 250.0 } else { 300.0 }, v.status_corner, margin, Vec2::new(canvas.0, canvas.1), |ui| {
         if s.total > 0 && s.wave > 0 {
             let done = s.total.saturating_sub(s.left);
             ui.bar(&format!("{} / {}", done, s.total), done as f32 / s.total as f32, if s.phase == wire::PAUSE { good } else { red });
         }
-        ui.stat("Restam", &s.left.to_string(), white);
-        ui.stat("Em campo", &s.alive.to_string(), white);
-        ui.stat("Abates da equipe", &s.kills.to_string(), white);
-        if let Some(m) = nearest_m(s) {
-            let c = if m <= 8 { red.lighten(0.25) } else if m <= 20 { warn } else { white };
-            ui.stat("Mais perto", &format!("{m} m"), c);
+        if !v.compact {
+            ui.stat(tr("Restam", "Remaining"), &s.left.to_string(), white);
+            ui.stat(tr("Em campo", "Alive now"), &s.alive.to_string(), white);
+            ui.stat(tr("Abates da equipe", "Team kills"), &s.kills.to_string(), white);
+            if let Some(m) = nearest_m(s) {
+                let c = if m <= 8 { red.lighten(0.25) } else if m <= 20 { warn } else { white };
+                ui.stat(tr("Mais perto", "Closest"), &format!("{m} m"), c);
+            }
+            if s.blips.iter().any(|b| b.2 & wire::BOSS != 0) {
+                ui.stat(tr("Chefe", "Boss"), tr("em campo", "on the field"), orange);
+            }
         }
-        if s.blips.iter().any(|b| b.2 & wire::BOSS != 0) {
-            ui.stat("Chefe", "em campo", orange);
+        // the short card only shows the state when something is about to happen
+        if !v.compact || s.phase != wire::ACTIVE || s.flags & wire::STOPPED != 0 {
+            ui.stat(tr("Estado", "State"), &line, color);
         }
-        ui.stat("Estado", &line, color);
     });
 }
 
-fn radar(anim: &Anim, ui: &mut Ui, canvas: (f32, f32), heading_deg: f32, s: &HudState) {
+fn radar(anim: &Anim, ui: &mut Ui, canvas: (f32, f32), heading_deg: f32, s: &HudState, v: &View, corner: Corner) {
     // up on the radar = where the camera looks
     let (sin, cos) = heading_deg.to_radians().sin_cos();
-    let range = s.range_m as f32;
+    let range_m = if v.radar_range_m > 0 { v.radar_range_m } else { s.range_m };
+    let range = range_m.max(5) as f32;
+    let z = v.radar_size;
     let danger = nearest_m(s).map_or(false, |m| m <= 8);
     let pulse = 0.5 + 0.5 * (anim.time * 7.0).sin();
-    let title = format!("Radar - {} m", s.range_m);
-    ui.card(&title, 240.0, Corner::BottomLeft, 24.0, Vec2::new(canvas.0, canvas.1), |ui| {
-        ui.custom(222.0, |p, r| {
-            let (cx, cy, half) = (r.x + r.w * 0.5, r.y + r.h * 0.5, 104.0);
+    let title = format!("Radar - {} m", range_m);
+    ui.card(&title, 240.0 * z, corner, 24.0, Vec2::new(canvas.0, canvas.1), |ui| {
+        ui.custom(222.0 * z, |p, r| {
+            let (cx, cy, half) = (r.x + r.w * 0.5, r.y + r.h * 0.5, 104.0 * z);
             let circle = |p: &mut Painter, rad: f32, c: Color| p.round(Rect::new(cx - rad, cy - rad, rad * 2.0, rad * 2.0), rad, c);
             let rim = if danger { Color::hex(0x3E4046).lerp(Color::hex(0xD0392B), pulse) } else { Color::hex(0x3E4046) };
             circle(p, half + 3.0, rim);

@@ -152,9 +152,15 @@ pub unsafe fn start(anchor: usize, opts: Options, config_file: std::path::PathBu
     }
     *INITED.get() = true;
 
-    // log e config ficam ao lado da DLL (`<Brick Rigs>/brickworks/`), qualquer que seja a "pasta atual"
+    // O carregador tenta abrir como DLL TUDO que esta em `brickworks/` (erro 193 no log dele):
+    // o log fica na pasta do jogo, um nivel acima.
     let dir = sys::module_dir(anchor).unwrap_or_else(|| std::path::PathBuf::from("."));
-    engine::init_log(opts.file_stem, &dir.join(format!("{}.log", opts.file_stem)));
+    let log_name = format!("{}.log", opts.file_stem);
+    let root = dir.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(&dir).to_path_buf();
+    if root != dir {
+        let _ = std::fs::remove_file(dir.join(&log_name)); // left there by older versions
+    }
+    engine::init_log(opts.file_stem, &root.join(&log_name));
     log!("{} v{} (brickhud {}) carregando | pasta do mod: {}", opts.file_stem, opts.version, env!("CARGO_PKG_VERSION"), dir.display());
 
     // prepara o brickrust (acha as funcoes da engine). Obrigatorio antes de qualquer outro uso.
@@ -305,6 +311,40 @@ pub unsafe fn on_load_map() {
     }
     if plan_b {
         ensure_hud();
+    }
+}
+
+/// Chamado de tempos em tempos com o PlayerController local. No convidado de uma partida online o
+/// controlador so chega DEPOIS de o mapa carregar (e o servidor ainda pode apagar o HUD dele), entao
+/// criar o HUD so no carregamento deixava o convidado sem HUD nenhum.
+pub unsafe fn ensure_hud_for(pc: *mut UObject) {
+    static mut CREATED: u32 = 0;
+    match RT.get().as_ref() {
+        Some(rt) if rt.host.cfg.enabled && rt.host.cfg.ensure_hud => {}
+        _ => return,
+    }
+    if pc.is_null() {
+        return;
+    }
+    let Some(mut get) = FnCall::new(pc, "GetHUD") else { return };
+    get.call();
+    let hud = get.ret_ptr();
+    if hud != 0 {
+        hook_hud(hud as *mut UObjectBase); // nao faz nada se ja estiver ligado
+        return;
+    }
+    let hud_class = engine::find_class("HUD");
+    if hud_class.is_null() {
+        return;
+    }
+    if let Some(mut set) = FnCall::new(pc, "ClientSetHUD") {
+        if set.ptr("NewHUDClass", hud_class as usize) {
+            set.call();
+            if CREATED < 20 {
+                CREATED += 1;
+                log!("plano B (durante a partida): o jogador local estava sem HUD; ClientSetHUD chamado");
+            }
+        }
     }
 }
 

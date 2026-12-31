@@ -37,8 +37,8 @@ mkdir -p "$REL/deps" "$REL/build/deps"
 x86_64-w64-mingw32-ar rcs "$REL/deps/libbrickworks.a"
 cp "$REL/deps/libbrickworks.a" "$REL/build/deps/libbrickworks.a"
 ( cd "$BR" && cargo build --target "$TARGET" --release -p brickworks_impl --features=brickworks_impl/impl )
-cp "$REL/libbrickworks.dll.a" "$REL/deps/libbrickworks.dll.a"
-cp "$REL/libbrickworks.dll.a" "$REL/build/deps/libbrickworks.dll.a"
+[ "$REL/libbrickworks.dll.a" -ef "$REL/deps/libbrickworks.dll.a" ] || cp "$REL/libbrickworks.dll.a" "$REL/deps/libbrickworks.dll.a"
+[ "$REL/libbrickworks.dll.a" -ef "$REL/build/deps/libbrickworks.dll.a" ] || cp "$REL/libbrickworks.dll.a" "$REL/build/deps/libbrickworks.dll.a"
 rm -f "$REL/deps/libbrickworks.a" "$REL/build/deps/libbrickworks.a"
 
 echo "==> proxy (xinput1_3.dll)"

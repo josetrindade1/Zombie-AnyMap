@@ -183,6 +183,46 @@ pub fn sideways_only(push: P2, forward: P2) -> P2 {
     }
 }
 
+/// Walking direction with the crowd's push added. The push can only bend the path: it is limited and
+/// never points backwards, so a big horde cannot send a zombie the wrong way.
+pub fn with_separation(forward: P2, push: P2) -> P2 {
+    let (mut px, mut py) = sideways_only(push, forward);
+    let n = (px * px + py * py).sqrt();
+    if n > 0.7 {
+        px *= 0.7 / n;
+        py *= 0.7 / n;
+    }
+    let (x, y) = (forward.0 + px, forward.1 + py);
+    let len = (x * x + y * y).sqrt();
+    if len > 0.001 {
+        (x / len, y / len)
+    } else {
+        forward
+    }
+}
+
+/// Degrees to the byte Unreal uses for replicated view angles.
+pub fn angle_byte(deg: f32) -> u8 {
+    ((deg.rem_euclid(360.0) * 256.0 / 360.0).round() as u32 & 0xFF) as u8
+}
+
+/// Zombies in a wave: grows with the wave and with every extra player, optionally capped.
+pub fn wave_size(start: u32, growth: u32, wave: u32, players: u32, per_player: f32, cap: u32) -> u32 {
+    let base = start.saturating_add(growth.saturating_mul(wave.saturating_sub(1)));
+    let scale = 1.0 + players.saturating_sub(1) as f32 * per_player.max(0.0);
+    let n = (base as f32 * scale).round() as u32;
+    if cap > 0 {
+        n.min(cap)
+    } else {
+        n
+    }
+}
+
+/// Speed factor of a wave (never more than +25%).
+pub fn wave_speed(per_wave: f32, wave: u32) -> f32 {
+    1.0 + (per_wave.max(0.0) * wave.saturating_sub(1) as f32).min(0.25)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,6 +310,29 @@ mod tests {
             let u = up(p, yaw, r);
             assert!((u.0 + 0.866).abs() < 0.01 && u.1.abs() < 0.01 && (u.2 - 0.5).abs() < 0.01, "{yaw}: {u:?}");
         }
+    }
+
+    #[test]
+    fn waves_scale_with_players_and_cap() {
+        assert_eq!(wave_size(6, 3, 1, 1, 0.5, 0), 6);
+        assert_eq!(wave_size(6, 3, 3, 1, 0.5, 0), 12);
+        assert_eq!(wave_size(6, 3, 3, 3, 0.5, 0), 24);
+        assert_eq!(wave_size(6, 3, 3, 0, 0.5, 0), 12);
+        assert_eq!(wave_size(20, 10, 50, 4, 0.5, 200), 200);
+        assert_eq!(wave_speed(0.01, 1), 1.0);
+        assert_eq!(wave_speed(0.01, 1000), 1.25);
+    }
+
+    #[test]
+    fn a_crowd_never_turns_a_zombie_around() {
+        for k in 0..36 {
+            let a = k as f32 * std::f32::consts::PI / 18.0;
+            let d = with_separation((1.0, 0.0), (20.0 * a.cos(), 20.0 * a.sin()));
+            assert!(d.0 > 0.8, "{a}: {d:?}");
+        }
+        assert_eq!(angle_byte(0.0), 0);
+        assert_eq!(angle_byte(-90.0), 192);
+        assert_eq!(angle_byte(359.9), 0);
     }
 
     #[test]

@@ -114,6 +114,22 @@ pub struct Config {
     pub hud_banner: bool,
     pub hud_radar_range: f32,
     pub hud_top: f32,
+    // --- 1.2.0 ---
+    pub players_scale: f32,
+    pub max_wave_size: u32,
+    pub downed_timeout: f32,
+    pub speed_per_wave: f32,
+    // --- 1.3.0: each player's own HUD ---
+    pub hud_language: String,
+    pub my_status: bool,
+    pub my_radar: bool,
+    pub my_banner: bool,
+    pub status_compact: bool,
+    pub status_corner: u32,
+    pub radar_corner: u32,
+    pub radar_size: f32,
+    pub radar_range_own: f32,
+    pub update_check: bool,
 }
 
 impl Default for Config {
@@ -222,6 +238,20 @@ impl Default for Config {
             hud_banner: true,
             hud_radar_range: 5000.0,
             hud_top: 72.0,
+            players_scale: 0.5,
+            max_wave_size: 0,
+            downed_timeout: 30.0,
+            speed_per_wave: 0.01,
+            hud_language: String::from("auto"),
+            my_status: true,
+            my_radar: true,
+            my_banner: true,
+            status_compact: false,
+            status_corner: 1,
+            radar_corner: 2,
+            radar_size: 1.0,
+            radar_range_own: 0.0,
+            update_check: true,
         }
     }
 }
@@ -371,6 +401,20 @@ impl Config {
             "hud_banner" => self.hud_banner = parse_bool(v),
             "hud_radar_range" => num!(self.hud_radar_range, v),
             "hud_top" => num!(self.hud_top, v),
+            "players_scale" => num!(self.players_scale, v),
+            "max_wave_size" => num!(self.max_wave_size, v),
+            "downed_timeout" => num!(self.downed_timeout, v),
+            "speed_per_wave" => num!(self.speed_per_wave, v),
+            "hud_language" => self.hud_language = v.trim().to_ascii_lowercase(),
+            "my_status" => self.my_status = parse_bool(v),
+            "my_radar" => self.my_radar = parse_bool(v),
+            "my_banner" => self.my_banner = parse_bool(v),
+            "status_compact" => self.status_compact = parse_bool(v),
+            "status_corner" => num!(self.status_corner, v),
+            "radar_corner" => num!(self.radar_corner, v),
+            "radar_size" => num!(self.radar_size, v),
+            "radar_range_own" => num!(self.radar_range_own, v),
+            "update_check" => self.update_check = parse_bool(v),
             _ => {}
         }
     }
@@ -480,11 +524,38 @@ impl Config {
             "hud_banner" => if self.hud_banner { "1".to_string() } else { "0".to_string() },
             "hud_radar_range" => self.hud_radar_range.to_string(),
             "hud_top" => self.hud_top.to_string(),
+            "players_scale" => self.players_scale.to_string(),
+            "max_wave_size" => self.max_wave_size.to_string(),
+            "downed_timeout" => self.downed_timeout.to_string(),
+            "speed_per_wave" => self.speed_per_wave.to_string(),
+            "hud_language" => self.hud_language.clone(),
+            "my_status" => if self.my_status { "1".to_string() } else { "0".to_string() },
+            "my_radar" => if self.my_radar { "1".to_string() } else { "0".to_string() },
+            "my_banner" => if self.my_banner { "1".to_string() } else { "0".to_string() },
+            "status_compact" => if self.status_compact { "1".to_string() } else { "0".to_string() },
+            "status_corner" => self.status_corner.to_string(),
+            "radar_corner" => self.radar_corner.to_string(),
+            "radar_size" => self.radar_size.to_string(),
+            "radar_range_own" => self.radar_range_own.to_string(),
+            "update_check" => if self.update_check { "1".to_string() } else { "0".to_string() },
             _ => String::new(),
         }
     }
 
     pub fn sanitize(&mut self) {
+        // trace_hz=0 would stop all path planning
+        if !(self.trace_hz >= 1.0) {
+            self.trace_hz = 1.0;
+        }
+        self.players_scale = self.players_scale.clamp(0.0, 3.0);
+        self.radar_size = self.radar_size.clamp(0.6, 1.6);
+        self.status_corner = self.status_corner.min(3);
+        self.radar_corner = self.radar_corner.min(3);
+        if !matches!(self.hud_language.as_str(), "pt" | "en") {
+            self.hud_language = String::from("auto");
+        }
+        self.downed_timeout = self.downed_timeout.max(0.0);
+        self.speed_per_wave = self.speed_per_wave.clamp(0.0, 0.1);
         if self.max_radius < self.min_radius {
             self.max_radius = self.min_radius + 500.0;
         }
@@ -508,4 +579,4 @@ impl Config {
     }
 }
 
-pub const KEYS: [&str; 103] = ["enabled", "debug_log", "dump_classes", "debug_dump", "zombie_class", "start_delay", "max_alive", "spawn_interval", "min_radius", "max_radius", "spawn_z_offset", "despawn_distance", "zombie_lifetime", "wave_mode", "wave_start", "wave_growth", "wave_pause", "speed_multiplier", "chase_mode", "stop_distance", "chase_scale", "fix_controller", "jump_when_stuck", "require_authority", "zombie_speed", "kinematic_jump", "gravity", "boss_every_waves", "ai_takeover", "swap_controller", "takeover_immediate", "attack_function", "attack_range", "attack_interval", "attack_face_angle", "attack_height", "attack_los", "own_damage", "zombie_damage_mult", "jump_min_distance", "turn_speed", "face_range", "corpse_lifetime", "smart_steering", "separation_radius", "flank_amount", "target_hysteresis", "obstacle_avoid", "cliff_avoid", "trace_length", "trace_hz", "trace_channel", "ground_spawn", "walk_speed", "speed_variation", "revive_cmc", "diag_snapshots", "player_log", "perf_log", "face_control", "vehicle_attack", "vehicle_breach_after", "vehicle_damage_mult", "vehicle_push", "vehicle_push_impulse", "vehicle_reach", "spawn_ahead", "spawn_ahead_all", "spawn_ahead_min_speed", "spawn_lead_time", "spawn_side_min_deg", "spawn_side_max_deg", "recycle_stuck", "spawn_animation", "spawn_anim_time", "variants", "weight_common", "weight_runner", "weight_tank", "weight_brute", "weight_jumper", "horde_push", "horde_push_force", "horde_push_min", "horde_push_max", "horde_push_max_speed", "vehicle_knockback", "knockback_min_speed", "observer_timeout", "face_fix", "mesh_yaw_fix", "vehicle_guard", "runover_damage", "intercept", "ragdoll", "ragdoll_min_speed", "attack_close", "damage_fallback", "hud_status", "hud_radar", "hud_banner", "hud_radar_range", "hud_top"];
+pub const KEYS: [&str; 117] = ["enabled", "debug_log", "dump_classes", "debug_dump", "zombie_class", "start_delay", "max_alive", "spawn_interval", "min_radius", "max_radius", "spawn_z_offset", "despawn_distance", "zombie_lifetime", "wave_mode", "wave_start", "wave_growth", "wave_pause", "speed_multiplier", "chase_mode", "stop_distance", "chase_scale", "fix_controller", "jump_when_stuck", "require_authority", "zombie_speed", "kinematic_jump", "gravity", "boss_every_waves", "ai_takeover", "swap_controller", "takeover_immediate", "attack_function", "attack_range", "attack_interval", "attack_face_angle", "attack_height", "attack_los", "own_damage", "zombie_damage_mult", "jump_min_distance", "turn_speed", "face_range", "corpse_lifetime", "smart_steering", "separation_radius", "flank_amount", "target_hysteresis", "obstacle_avoid", "cliff_avoid", "trace_length", "trace_hz", "trace_channel", "ground_spawn", "walk_speed", "speed_variation", "revive_cmc", "diag_snapshots", "player_log", "perf_log", "face_control", "vehicle_attack", "vehicle_breach_after", "vehicle_damage_mult", "vehicle_push", "vehicle_push_impulse", "vehicle_reach", "spawn_ahead", "spawn_ahead_all", "spawn_ahead_min_speed", "spawn_lead_time", "spawn_side_min_deg", "spawn_side_max_deg", "recycle_stuck", "spawn_animation", "spawn_anim_time", "variants", "weight_common", "weight_runner", "weight_tank", "weight_brute", "weight_jumper", "horde_push", "horde_push_force", "horde_push_min", "horde_push_max", "horde_push_max_speed", "vehicle_knockback", "knockback_min_speed", "observer_timeout", "face_fix", "mesh_yaw_fix", "vehicle_guard", "runover_damage", "intercept", "ragdoll", "ragdoll_min_speed", "attack_close", "damage_fallback", "hud_status", "hud_radar", "hud_banner", "hud_radar_range", "hud_top", "players_scale", "max_wave_size", "downed_timeout", "speed_per_wave", "hud_language", "my_status", "my_radar", "my_banner", "status_compact", "status_corner", "radar_corner", "radar_size", "radar_range_own", "update_check"];

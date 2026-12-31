@@ -2,7 +2,7 @@
 //! Both directions use engine messages of the PlayerController (`ServerExecRPC` up, `ClientMessage` down),
 //! read and swallowed by a `ProcessEvent` hook. Players without the mod are never sent anything.
 use super::*;
-use crate::{panel, wire};
+use crate::{panel, sync, wire};
 use std::time::Instant;
 
 struct Sub {
@@ -10,6 +10,8 @@ struct Sub {
     idx: i32,
     hello: Instant,
     sent: Instant,
+    /// set once the guest says it can draw zombie visuals
+    visuals: Option<sync::Told>,
 }
 
 static mut SUBS: Vec<Sub> = Vec::new();
@@ -17,12 +19,14 @@ static mut SUBS: Vec<Sub> = Vec::new();
 static mut REMOTE: Option<(wire::HudState, Instant)> = None;
 static mut HELLO_AT: Option<Instant> = None;
 static mut NAMES: (u32, u32) = (0, 0); // ClientMessage, ServerExecRPC
+static mut VISUAL_NAME: u32 = 0; // ClientReceiveLocalizedMessage
 static mut LOGGED: bool = false;
 
 pub(crate) unsafe fn reset() {
     SUBS.clear();
     REMOTE = None;
     HELLO_AT = None;
+    sync::reset();
 }
 
 /// The host's data, if it is recent.
@@ -70,6 +74,13 @@ pub(crate) unsafe fn on_event(pc: *mut UObject, function: *mut UFunction, params
         NAMES = (FName::search_str("ClientMessage").comparison_index, FName::search_str("ServerExecRPC").comparison_index);
     }
     let id = (*function).ustruct.ufield.uobject.name_private.comparison_index;
+    if VISUAL_NAME == 0 {
+        VISUAL_NAME = FName::search_str("ClientReceiveLocalizedMessage").comparison_index;
+    }
+    if id == VISUAL_NAME && id != 0 {
+        let guest = call_bool(pc, "HasAuthority") != Some(true) && call_bool(pc, "IsLocalController") == Some(true);
+        return guest && sync::receive(params);
+    }
     if id != NAMES.0 && id != NAMES.1 {
         return false;
     }
@@ -87,6 +98,12 @@ pub(crate) unsafe fn on_event(pc: *mut UObject, function: *mut UFunction, params
         return true;
     }
     // host side: a remote player with the mod introduces itself
+    if id == NAMES.1 && authority && !local && text == wire::HELLO_SYNC {
+        if let Some(s) = SUBS.iter_mut().find(|s| s.pc == pc as usize) {
+            s.visuals.get_or_insert_with(Default::default);
+        }
+        return true;
+    }
     if id == NAMES.1 && authority && !local && text == wire::HELLO {
         let now = Instant::now();
         match SUBS.iter_mut().find(|s| s.pc == pc as usize) {
@@ -95,7 +112,7 @@ pub(crate) unsafe fn on_event(pc: *mut UObject, function: *mut UFunction, params
                 s.idx = (*pc).internal_index;
             }
             None => {
-                SUBS.push(Sub { pc: pc as usize, idx: (*pc).internal_index, hello: now, sent: now });
+                SUBS.push(Sub { pc: pc as usize, idx: (*pc).internal_index, hello: now, sent: now, visuals: None });
                 ilog!("MULTIPLAYER: jogador com o mod entrou ({} recebendo o HUD)", SUBS.len());
             }
         }
@@ -116,6 +133,7 @@ pub(crate) unsafe fn client_tick(pc: *mut UObject) {
         ilog!("MULTIPLAYER: nao sou o host; pedindo o HUD (o host tambem precisa do mod)");
     }
     send_string(pc, "ServerExecRPC", "Msg", wire::HELLO);
+    send_string(pc, "ServerExecRPC", "Msg", wire::HELLO_SYNC);
 }
 
 /// Tick, on the host, of another player's controller.
@@ -124,6 +142,12 @@ pub(crate) unsafe fn host_remote_tick(pc: *mut UObject) {
     if !obj_valid(SUBS[i].pc, SUBS[i].idx) || SUBS[i].hello.elapsed().as_secs_f32() > 30.0 {
         SUBS.swap_remove(i);
         return;
+    }
+    if cfg().enabled {
+        // every tick, so a ragdoll starts on the guest right away
+        if let (Some(told), Some(st)) = (SUBS[i].visuals.as_mut(), STATE.as_ref()) {
+            sync::host_tick(pc, told, st);
+        }
     }
     if SUBS[i].sent.elapsed().as_secs_f32() < 0.33 || !cfg().enabled {
         return;

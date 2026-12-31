@@ -78,9 +78,19 @@ fn pick_variant(wave: u32) -> usize {
     0
 }
 
+/// Assets that were not found, and when: searching walks every object in the game (stutter).
+static mut MISSING: Vec<(&str, std::time::Instant)> = Vec::new();
+
 unsafe fn cached(slot: &mut Option<Handle>, name: &'static str, class: bool) -> Option<Handle> {
     if !h_valid(slot) {
+        if MISSING.iter().any(|(n, t)| *n == name && t.elapsed().as_secs() < 20) {
+            return None;
+        }
         *slot = if class { find_class_exact(name) } else { find_object_by_name(name) };
+        MISSING.retain(|(n, _)| *n != name);
+        if slot.is_none() {
+            MISSING.push((name, std::time::Instant::now()));
+        }
     }
     *slot
 }
@@ -99,7 +109,7 @@ unsafe fn set_color(mid: *mut UObject, name: &'static str, rgb: [f32; 3]) {
     f.call();
 }
 
-unsafe fn paint(mesh: *mut UObject, colors: Option<[[f32; 3]; 2]>) {
+pub(crate) unsafe fn paint(mesh: *mut UObject, colors: Option<[[f32; 3]; 2]>) {
     let mut count = 1i32;
     if let Some(mut f) = FnCall::new(mesh, "GetNumMaterials") {
         f.call();
@@ -135,7 +145,7 @@ pub(crate) unsafe fn set_mesh(mesh: *mut UObject, loc: &FVector, rot: &FVector) 
 }
 
 /// Dirt burst and (optionally) a dirt sound, using the game's own impact assets.
-unsafe fn dirt(wc: *mut UObject, at: &FVector, size: f32, sound: bool) {
+pub(crate) unsafe fn dirt(wc: *mut UObject, at: &FVector, size: f32, sound: bool) {
     let Some(gs) = TOOLS.gs.filter(|h| obj_valid(h.ptr, h.idx)) else { return };
     let gso = gs.ptr as *mut UObject;
     if let Some(fx) = cached(&mut FX_DIRT, "P_Impact_Dirt", false) {
@@ -203,9 +213,10 @@ pub(crate) unsafe fn on_spawn(st: &mut State, z: &mut Z, loc: FVector, grounded:
         physics::rotate_mesh(mesh, c.mesh_yaw_fix);
     }
     if !cmc.is_null() {
-        if v.speed != 1.0 {
+        let speed = v.speed * logic::wave_speed(c.speed_per_wave, st.wave);
+        if speed != 1.0 {
             if let Some(s) = read_f32(cmc, "MaxWalkSpeed") {
-                write_f32(cmc, "MaxWalkSpeed", s * v.speed);
+                write_f32(cmc, "MaxWalkSpeed", s * speed);
             }
         }
         if v.jump_z > 0.0 {
@@ -258,13 +269,7 @@ unsafe fn emerge(z: &mut Z, dt: f32) {
         }
         return;
     }
-    // three heaves: up, small slip back, up again
-    let rise = (p * p * (3.0 - 2.0 * p) + 0.07 * (p * PI * 6.0).sin() * (1.0 - p)).clamp(0.0, 1.0);
-    let shake = (z.emerge_t * 23.0).sin() * (1.0 - p);
-    let loc = FVector { x: z.mesh_base.x + shake * 4.0, y: z.mesh_base.y, z: z.mesh_base.z - DEPTH * (1.0 - rise) };
-    // FRotator layout: x = pitch, y = yaw, z = roll
-    let rot = FVector { x: z.mesh_rot.x, y: z.mesh_rot.y + shake * 10.0, z: z.mesh_rot.z + shake * 14.0 };
-    set_mesh(mesh, &loc, &rot);
+    emerge_pose(mesh, &z.mesh_base, &z.mesh_rot, p, z.emerge_t);
 
     z.fx_t -= dt;
     if z.fx_t <= 0.0 {
@@ -272,6 +277,16 @@ unsafe fn emerge(z: &mut Z, dt: f32) {
         let at = FVector { x: ground.x + (rand01() - 0.5) * 90.0, y: ground.y + (rand01() - 0.5) * 90.0, z: ground.z };
         dirt(u, &at, 1.5 + rand01(), false);
     }
+}
+
+/// The model on its way out of the ground: three heaves (up, small slip back, up again), shaking.
+pub(crate) unsafe fn emerge_pose(mesh: *mut UObject, base: &FVector, rot: &FVector, p: f32, t: f32) {
+    let rise = (p * p * (3.0 - 2.0 * p) + 0.07 * (p * PI * 6.0).sin() * (1.0 - p)).clamp(0.0, 1.0);
+    let shake = (t * 23.0).sin() * (1.0 - p);
+    let loc = FVector { x: base.x + shake * 4.0, y: base.y, z: base.z - DEPTH * (1.0 - rise) };
+    // FRotator layout: x = pitch, y = yaw, z = roll
+    let rot = FVector { x: rot.x, y: rot.y + shake * 10.0, z: rot.z + shake * 14.0 };
+    set_mesh(mesh, &loc, &rot);
 }
 
 unsafe fn force_at(comp: *mut UObject, func: &'static str, param: &str, v: &FVector, at: &FVector) {
@@ -600,11 +615,14 @@ pub(crate) unsafe fn watchdog(st: &mut State) {
     if gone.is_empty() {
         return;
     }
+    let bosses = st.zombies.iter().filter(|z| z.boss && gone.contains(&z.ptr)).count();
+    if bosses > 0 {
+        st.boss_pending = true;
+    }
     st.zombies.retain(|z| !gone.contains(&z.ptr));
     if c.wave_mode {
         // same per-wave respawn limit as the other recycling
-        let size = c.wave_start + c.wave_growth * st.wave.saturating_sub(1);
-        let back = (gone.len() as u32).min((size * 2).saturating_sub(st.wave_requeued));
+        let back = ((gone.len() - bosses) as u32).min(st.wave_size.saturating_mul(2).saturating_sub(st.wave_requeued));
         st.wave_requeued += back;
         st.to_spawn += back;
     }

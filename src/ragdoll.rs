@@ -23,6 +23,14 @@ pub(crate) struct Rag {
     start: FVector,
     last: FVector,
     still: f32,
+    /// how it was thrown (guests need it to do the same)
+    launch: FVector,
+}
+
+impl Rag {
+    pub(crate) fn look(&self) -> (u8, FVector) {
+        (if self.rising { crate::wire::Z_RISING } else { crate::wire::Z_RAGDOLL }, self.launch)
+    }
 }
 
 unsafe fn call_u8(o: *mut UObject, func: &'static str, param: &str, v: u8) {
@@ -90,28 +98,37 @@ unsafe fn velocity(comp: *mut UObject, v: &FVector) {
 
 /// Starts the ragdoll. Returns false when the engine functions are missing (the caller shoves instead).
 pub(crate) unsafe fn knock_down(z: &mut Z, launch: &FVector) -> bool {
-    let u = z.ptr as *mut UObject;
+    let Some(rag) = start_body(z.ptr as *mut UObject, launch) else { return false };
+    z.x.rag = Some(rag);
+    z.attack_until = 0.0;
+    z.knock_t = 1.0;
+    z.knock = (0.0, 0.0);
+    true
+}
+
+/// The physical part, on any machine: the model becomes a ragdoll.
+pub(crate) unsafe fn start_body(u: *mut UObject, launch: &FVector) -> Option<Rag> {
     let mesh = read_ptr(u, "Mesh");
     let capsule = read_ptr(u, "CapsuleComponent");
     let cmc = read_ptr(u, "CharacterMovement");
     if mesh.is_null() || capsule.is_null() || cmc.is_null() || !has_function(mesh, "SetAllBodiesSimulatePhysics") {
-        return false;
+        return None;
     }
     let ragdoll = FName::search_str("Ragdoll");
     if ragdoll.comparison_index == 0 || physics::body_points(mesh).is_none() {
-        return false;
+        return None;
     }
     let (Some(mesh_loc), Some(mesh_rot), Some(profile), Some(start)) = (
         read_vec(mesh, "RelativeLocation"),
         read_vec(mesh, "RelativeRotation"),
         profile_of(mesh),
-        get_actor_location(z.ptr as *mut AActor),
+        get_actor_location(u as *mut AActor),
     ) else {
-        return false;
+        return None;
     };
     let mesh_collision = get_u8(mesh, "GetCollisionEnabled").unwrap_or(1);
     let capsule_collision = get_u8(capsule, "GetCollisionEnabled").unwrap_or(3);
-    physics::release(z.ptr); // give back the normal collision responses before changing profiles
+    physics::release(u as usize); // give back the normal collision responses before changing profiles
     let responses = responses_of(mesh);
     let object_type = get_u8(mesh, "GetCollisionObjectType").unwrap_or(u8::MAX);
     call_u8(capsule, "SetCollisionEnabled", "NewType", NO_COLLISION);
@@ -120,7 +137,8 @@ pub(crate) unsafe fn knock_down(z: &mut Z, launch: &FVector) -> bool {
     physics::ignore_vehicles(mesh); // the car must not collide with the body: the mod gives it its speed
     call_u8(mesh, "SetAllBodiesSimulatePhysics", "bNewSimulate", 1);
     velocity(mesh, launch);
-    z.x.rag = Some(Rag {
+    Some(Rag {
+        launch: *launch,
         t: 0.0,
         rising: false,
         mesh_loc,
@@ -133,11 +151,49 @@ pub(crate) unsafe fn knock_down(z: &mut Z, launch: &FVector) -> bool {
         start,
         last: start,
         still: 0.0,
-    });
-    z.attack_until = 0.0;
-    z.knock_t = 1.0;
-    z.knock = (0.0, 0.0);
-    true
+    })
+}
+
+/// Guest side: the host says it is getting up. Physics off, then the same get-up movement.
+pub(crate) unsafe fn guest_rise(u: *mut UObject, r: &mut Rag) {
+    let (mesh, capsule) = (read_ptr(u, "Mesh"), read_ptr(u, "CapsuleComponent"));
+    if mesh.is_null() || capsule.is_null() || r.rising {
+        return;
+    }
+    stop_physics(mesh, capsule, r);
+    r.rising = true;
+    r.t = 0.0;
+    pose(mesh, r, 0.0, 0.0);
+}
+
+/// Guest side, every frame. Returns false when the zombie is standing again (or died).
+pub(crate) unsafe fn guest_update(u: *mut UObject, r: &mut Rag, dt: f32) -> bool {
+    r.t += dt;
+    if call_bool(u, "IsDead") == Some(true) {
+        return false; // the game's own death takes over
+    }
+    if !r.rising {
+        // the "get up" message got lost: do not leave it on the floor forever
+        if r.t > 17.0 {
+            guest_rise(u, r);
+        }
+        return true;
+    }
+    let mesh = read_ptr(u, "Mesh");
+    if mesh.is_null() {
+        return false;
+    }
+    let p = r.t / RISE_SECONDS;
+    if p < 1.0 {
+        pose(mesh, r, p, r.t);
+        return true;
+    }
+    horde::set_mesh(mesh, &r.mesh_loc, &r.mesh_rot);
+    let capsule = read_ptr(u, "CapsuleComponent");
+    if !capsule.is_null() {
+        call_u8(capsule, "SetCollisionEnabled", "NewType", r.capsule_collision);
+    }
+    false
 }
 
 /// Turns physics off and puts the model back on the capsule.

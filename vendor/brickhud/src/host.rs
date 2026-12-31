@@ -175,7 +175,7 @@ impl Host {
             app.on_close();
             let path = self.store.default_file.clone();
             if let Err(e) = self.save_to(&path, app) {
-                self.say(&format!("Erro ao salvar: {}", e), true);
+                self.say(&format!("{}: {}", crate::lang::tr("Erro ao salvar", "Could not save"), e), true);
             }
         }
     }
@@ -229,7 +229,7 @@ impl Host {
         let k = (info.canvas.0.min(info.canvas.1) as f32 / 1080.0).clamp(0.5, 4.0) * self.cfg.scale;
         if input.textures && self.cfg.enabled && !self.menu_st.editing {
             self.cfg.game_textures = !self.cfg.game_textures;
-            let msg = if self.cfg.game_textures { "Texturas do jogo: LIGADAS (F8)" } else { "Texturas do jogo: desligadas (F8)" };
+            let msg = if self.cfg.game_textures { crate::lang::tr("Texturas do jogo: LIGADAS (F8)", "Game textures: ON (F8)") } else { crate::lang::tr("Texturas do jogo: desligadas (F8)", "Game textures: off (F8)") };
             self.say(msg, false);
         }
         let skins = self.cfg.game_textures && self.textures_ready;
@@ -304,7 +304,7 @@ impl Host {
                 ui.toast(Rect::new(x, bar_r.y - t.ctrl_h - 8.0, w, t.ctrl_h), text, c, a);
             }
             // dica de teclas
-            let hint = format!("Setas: mover/ajustar   |   Enter: ativar   |   PgUp/PgDn: seções   |   Tab: presets   |   {} ou Esc: fechar", vk_name(self.cfg.hotkey));
+            let hint = if crate::lang::is_portuguese() { format!("Setas: mover/ajustar   |   Enter: ativar   |   PgUp/PgDn: seções   |   Tab: presets   |   {} ou Esc: fechar", vk_name(self.cfg.hotkey)) } else { format!("Arrows: move/adjust   |   Enter: select   |   PgUp/PgDn: sections   |   Tab: presets   |   {} or Esc: close", vk_name(self.cfg.hotkey)) };
             let hr = Rect::new(x, top + h + 4.0, w, hint_h - 4.0);
             ui.p.text(hr, &hint, t.font_small, t.text_hint, crate::draw::Align::Center, false);
             // cursor proprio (so quando o do sistema esta escondido); por cima de tudo
@@ -329,17 +329,17 @@ impl Host {
         match action {
             PresetAction::Save(name) => {
                 let Some(path) = self.store.path_of(&name) else {
-                    self.say("Nome inválido (use letras, números, espaço, - e _)", true);
+                    self.say(crate::lang::tr("Nome inválido (use letras, números, espaço, - e _)", "Invalid name (use letters, numbers, space, - and _)"), true);
                     return;
                 };
                 let ini = self.build_ini(Ini::load(&path), app);
                 match self.store.save(&name, &ini) {
                     Ok(_) => {
                         self.presets = self.store.list();
-                        let msg = if name.trim().is_empty() { "Configurações salvas (preset padrão)".to_string() } else { format!("Preset \"{}\" salvo", name.trim()) };
+                        let msg = if name.trim().is_empty() { crate::lang::tr("Configurações salvas", "Settings saved").to_string() } else { format!("{} \"{}\"", crate::lang::tr("Preset salvo:", "Preset saved:"), name.trim()) };
                         self.say(&msg, false);
                     }
-                    Err(e) => self.say(&format!("Erro ao salvar: {}", e), true),
+                    Err(e) => self.say(&format!("{}: {}", crate::lang::tr("Erro ao salvar", "Could not save"), e), true),
                 }
             }
             PresetAction::Load(name) => match self.store.load(&name) {
@@ -350,23 +350,23 @@ impl Host {
                     self.cfg.enabled = en;
                     self.cfg.hotkey = hk;
                     app.read_settings(&ini);
-                    let msg = if name.trim().is_empty() { "Preset padrão carregado".to_string() } else { format!("Preset \"{}\" carregado", name.trim()) };
+                    let msg = if name.trim().is_empty() { crate::lang::tr("Preset padrão carregado", "Default preset loaded").to_string() } else { format!("{} \"{}\"", crate::lang::tr("Preset carregado:", "Preset loaded:"), name.trim()) };
                     self.say(&msg, false);
                 }
-                None => self.say("Preset não encontrado", true),
+                None => self.say(crate::lang::tr("Preset não encontrado", "Preset not found"), true),
             },
             PresetAction::Delete(name) => {
                 if name.trim().is_empty() {
-                    self.say("Digite o nome do preset que quer apagar", true);
+                    self.say(crate::lang::tr("Digite o nome do preset que quer apagar", "Type the name of the preset to delete"), true);
                     return;
                 }
                 match self.store.delete(&name) {
                     Ok(()) => {
                         self.presets = self.store.list();
                         self.menu_st.preset_name.clear();
-                        self.say(&format!("Preset \"{}\" apagado", name.trim()), false);
+                        self.say(&format!("{} \"{}\"", crate::lang::tr("Preset apagado:", "Preset deleted:"), name.trim()), false);
                     }
-                    Err(_) => self.say("Preset não encontrado", true),
+                    Err(_) => self.say(crate::lang::tr("Preset não encontrado", "Preset not found"), true),
                 }
             }
             PresetAction::ResetDefaults => {
@@ -376,7 +376,7 @@ impl Host {
                 self.cfg.hotkey = hk;
                 self.cfg.ensure_hud = eh;
                 app.reset_settings();
-                self.say("Padrões restaurados (use \"Salvar preset\" para gravar)", false);
+                self.say(crate::lang::tr("Padrões restaurados (clique em Salvar para gravar)", "Defaults restored (press Save to keep them)"), false);
             }
         }
     }

@@ -26,6 +26,7 @@ pub mod host;
 pub mod icons;
 pub mod ini;
 pub mod input;
+pub mod lang;
 pub mod presets;
 pub mod scene;
 pub mod settings_ui;

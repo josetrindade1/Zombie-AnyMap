@@ -4,6 +4,29 @@ All notable changes to Zombie AnyMap. The project follows semantic-ish versionin
 (`0.x`: anything may change). Versions before 0.8 were pre-release builds shared privately; they are
 listed here for history.
 
+## [1.2.0]
+
+Not tested in game yet (compiles; unit tests for the pure logic pass).
+
+### Fixed
+- Multiplayer guests had no HUD (it was only created before a guest had a player controller).
+- Guests saw every zombie as a normal one, with no ragdoll and no rising from the ground.
+- With many zombies, the crowd's push could make them walk the wrong way (worst around vehicles).
+- Zombie heads could stay turned to a fixed direction (the replicated view angle was never set).
+- A zombie under or over the player stood still; the lifetime limit removed fighting zombies; unconscious
+  ones held a slot; the boss could be lost; a late swing could hurt; stutter from repeated asset searches.
+- The HUD log was written inside `brickworks/`; `scripts/build.sh` failed with newer Cargo.
+
+### Changed
+- AI: aims at where the player is now on a clear path, cuts off moving cars, looks at the player when walking
+  toward him, no longer treats players as walls, tries to get loose when stuck, better spawn spots.
+- HUD reorganized; every player (guests too) chooses what to show and where.
+
+### Added
+- HUD in English or Portuguese, following the game's language.
+- Outdated-version notice and "Update now" button (releases ship `zombie_anymap.dll` as a loose asset).
+- `players_scale`, `max_wave_size`, `speed_per_wave`, `downed_timeout`.
+
 ## [1.1.0]
 
 > Compiled (cross-built with MinGW) and unit-tested on the pure parts; not field-tested in the game.
